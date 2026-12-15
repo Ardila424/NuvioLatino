@@ -64,12 +64,13 @@ class ThemeSettingsViewModel @Inject constructor(
     val appIconState = appIconManager.state
 
     fun onAppLanguageChanged(newTag: String, previousTag: String? = null) {
+        val profileId = cwEnrichmentCache.currentProfileId()
         viewModelScope.launch {
             tmdbSettingsDataStore.onAppLanguageChanged(newTag, previousTag)
             // Titles/descriptions are cached per language; drop the old
             // language's enrichment so Home doesn't keep showing Spanish
             // metadata after switching to English.
-            cwEnrichmentCache.clearAll()
+            cwEnrichmentCache.clearAll(profileId)
         }
     }
 

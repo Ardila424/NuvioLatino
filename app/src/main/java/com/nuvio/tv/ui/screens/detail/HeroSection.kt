@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.detail
 
+import com.nuvio.tv.core.util.formatRuntimeMinutes
 import com.nuvio.tv.ui.theme.NuvioMotion
 
 import android.view.KeyEvent as AndroidKeyEvent
@@ -7,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -67,17 +70,22 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import android.util.Log
 import com.nuvio.tv.R
+import com.nuvio.tv.core.tracking.TrackingRatingState
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.NextToWatch
+import com.nuvio.tv.domain.model.isSeriesWithWatchableEpisodes
+import com.nuvio.tv.domain.model.isWatchedAsOneItem
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.components.MDBListRatingsRow
 import com.nuvio.tv.ui.components.SynopsisDescription
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.ui.platform.LocalConfiguration
@@ -108,9 +116,13 @@ fun HeroContentSection(
     isMovieWatched: Boolean,
     isMovieWatchedPending: Boolean,
     onToggleMovieWatched: () -> Unit,
+    ratingState: TrackingRatingState = TrackingRatingState(),
+    onRateClick: () -> Unit = {},
     trailerAvailable: Boolean = false,
     onTrailerClick: () -> Unit = {},
     showRandomEpisodeButton: Boolean = false,
+    episodeShuffle: com.nuvio.tv.domain.model.EpisodeShuffleSettings = com.nuvio.tv.domain.model.EpisodeShuffleSettings(),
+    shuffleActionPending: Boolean = false,
     onRandomEpisodeClick: () -> Unit = {},
     randomEpisodeFocusRequester: FocusRequester? = null,
     hideLogoDuringTrailer: Boolean = false,
@@ -131,7 +143,10 @@ fun HeroContentSection(
     val isSeriesApi = remember(meta.apiType) {
         meta.apiType.equals("series", ignoreCase = true) || meta.apiType.equals("tv", ignoreCase = true)
     }
-    val logoModel = remember(context, meta.logo) {
+    val canToggleWatched = remember(meta) {
+        meta.isWatchedAsOneItem() || meta.isSeriesWithWatchableEpisodes()
+    }
+    val logoModel =remember(context, meta.logo) {
         meta.logo?.let { logo ->
             ImageRequest.Builder(context)
                 .data(logo)
@@ -142,8 +157,7 @@ fun HeroContentSection(
     var logoLoadFailed by remember(meta.logo) { mutableStateOf(false) }
     val shouldShowLogo =
         !meta.logo.isNullOrBlank() &&
-            !logoLoadFailed &&
-            !(isTrailerPlaying && hideLogoDuringTrailer)
+            !logoLoadFailed
     val libraryAddPainter = rememberRawSvgPainter(rawIconRes = com.nuvio.tv.R.raw.library_add_plus)
     val trailerPainter = rememberRawSvgPainter(rawIconRes = com.nuvio.tv.R.raw.trailer_play_button)
     val strCreator = stringResource(R.string.hero_creator)
@@ -161,19 +175,32 @@ fun HeroContentSection(
         }
     }
 
+    // When the logo is hidden for the trailer it stays in layout (so nothing jumps) and the
+    // whole block slides down and fades together. Leaving the trailer snaps back instantly.
+    val hideForTrailer = isTrailerPlaying && hideLogoDuringTrailer
+    val hideSlideOffset by animateDpAsState(
+        targetValue = if (hideForTrailer) 140.dp else 0.dp,
+        animationSpec = if (hideForTrailer) tween(600) else snap(),
+        label = "heroHideSlide"
+    )
+    val logoHideAlpha by animateFloatAsState(
+        targetValue = if (hideForTrailer) 0f else 1f,
+        animationSpec = if (hideForTrailer) tween(NuvioMotion.tokens.durations.overlay) else snap(),
+        label = "logoHideAlpha"
+    )
     // Animate logo properties for trailer mode
     val logoHeight by animateDpAsState(
-        targetValue = if (isTrailerPlaying) 60.dp else 100.dp,
+        targetValue = if (isTrailerPlaying && !hideLogoDuringTrailer) 60.dp else 100.dp,
         animationSpec = tween(600),
         label = "logoHeight"
     )
     val logoBottomPadding by animateDpAsState(
-        targetValue = if (isTrailerPlaying) NuvioTheme.spacing.xl else NuvioTheme.spacing.lg,
+        targetValue = if (isTrailerPlaying && !hideLogoDuringTrailer) NuvioTheme.spacing.xl else NuvioTheme.spacing.lg,
         animationSpec = tween(600),
         label = "logoPadding"
     )
     val logoMaxWidth by animateFloatAsState(
-        targetValue = if (isTrailerPlaying) 0.25f else 0.4f,
+        targetValue = if (isTrailerPlaying && !hideLogoDuringTrailer) 0.25f else 0.4f,
         animationSpec = tween(600),
         label = "logoWidth"
     )
@@ -194,6 +221,7 @@ fun HeroContentSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { translationY = hideSlideOffset.toPx() }
                 .animateContentSize(
                     animationSpec = tween(600)
                 )
@@ -209,7 +237,8 @@ fun HeroContentSection(
                     modifier = Modifier
                         .height(logoHeight)
                         .fillMaxWidth(logoMaxWidth)
-                        .padding(bottom = logoBottomPadding),
+                        .padding(bottom = logoBottomPadding)
+                        .graphicsLayer { alpha = logoHideAlpha },
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart
                 )
@@ -268,7 +297,7 @@ fun HeroContentSection(
                         )
 
                         ActionIconButton(
-                            icon = if (isInLibrary) Icons.Default.Check else null,
+                            icon = if (isInLibrary) Icons.Default.Bookmark else null,
                             painter = if (!isInLibrary) {
                                 libraryAddPainter
                             } else {
@@ -280,7 +309,7 @@ fun HeroContentSection(
                             onFocused = onHeroActionFocused
                         )
 
-                        if (meta.apiType == "movie") {
+                        if (canToggleWatched) {
                             ActionIconButton(
                                 icon = if (isMovieWatched) {
                                     Icons.Default.Visibility
@@ -302,6 +331,14 @@ fun HeroContentSection(
                             )
                         }
 
+                        if (ratingState.isAvailable) {
+                            RatingActionButton(
+                                rating = ratingState.rating,
+                                onClick = onRateClick,
+                                onFocused = onHeroActionFocused
+                            )
+                        }
+
                         if (trailerAvailable) {
                             ActionIconButtonPainter(
                                 painter = trailerPainter,
@@ -312,8 +349,12 @@ fun HeroContentSection(
                         }
 
                         if (showRandomEpisodeButton) {
-                            ShuffleButton(
-                                onClick = onRandomEpisodeClick,
+                            ActionIconButton(
+                                icon = if (episodeShuffle.enabled) Icons.Default.Stop else Icons.Default.Shuffle,
+                                contentDescription = stringResource(
+                                    if (episodeShuffle.enabled) R.string.shuffle_stop else R.string.random_episode_title
+                                ),
+                                onClick = { if (!shuffleActionPending) onRandomEpisodeClick() },
                                 focusRequester = randomEpisodeFocusRequester,
                                 onFocused = onHeroActionFocused
                             )
@@ -929,33 +970,18 @@ private fun formatRuntime(runtime: String): String? {
     if (trimmed.contains('h') || trimmed.contains('m')) {
         val hours = Regex("(\\d+)\\s*h").find(trimmed)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val mins = Regex("(\\d+)\\s*m").find(trimmed)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val total = hours * 60 + mins
-        if (total > 0) return if (total >= 60) {
-            val h = total / 60; val m = total % 60
-            if (m > 0) "${h}h ${m}m" else "${h}h"
-        } else "${total}m"
+        formatRuntimeMinutes(hours * 60 + mins)?.let { return it }
     }
     // "H:MM" or "HH:MM" format
     if (trimmed.contains(':')) {
         val parts = trimmed.split(':')
         val hours = parts.getOrNull(0)?.toIntOrNull() ?: 0
         val mins = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val total = hours * 60 + mins
-        if (total > 0) return if (total >= 60) {
-            val m = total % 60
-            if (m > 0) "${hours}h ${m}m" else "${hours}h"
-        } else "${total}m"
+        formatRuntimeMinutes(hours * 60 + mins)?.let { return it }
     }
     // Plain number (minutes)
     val minutes = trimmed.filter { it.isDigit() }.toIntOrNull() ?: return runtime
-    if (minutes <= 0) return null
-    return if (minutes >= 60) {
-        val hours = minutes / 60
-        val mins = minutes % 60
-        if (mins > 0) "${hours}h ${mins}m" else "${hours}h"
-    } else {
-        "${minutes}m"
-    }
+    return formatRuntimeMinutes(minutes)
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
