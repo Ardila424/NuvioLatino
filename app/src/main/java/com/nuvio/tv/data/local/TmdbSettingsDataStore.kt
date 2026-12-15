@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -60,8 +62,12 @@ class TmdbSettingsDataStore @Inject constructor(
     private val useMoreLikeThisKey = booleanPreferencesKey("tmdb_use_more_like_this")
     private val useCollectionsKey = booleanPreferencesKey("tmdb_use_collections")
 
+    // Bumped when the app language changes so "match app language" re-resolves even though the
+    // stored preference ("auto") did not change and DataStore would not emit again.
+    private val appLanguageRevision = MutableStateFlow(0)
+
     val settings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
-        factory.get(pid, FEATURE).data.map { prefs ->
+        combine(factory.get(pid, FEATURE).data, appLanguageRevision) { prefs, _ -> prefs }.map { prefs ->
             val storedLang = prefs[languageKey]
             val effectiveLang = resolveEffectiveLanguage(storedLang)
             TmdbSettings(
@@ -116,6 +122,7 @@ class TmdbSettingsDataStore @Inject constructor(
                 prefs[languageKey] = TMDB_LANGUAGE_AUTO
             }
         }
+        appLanguageRevision.value += 1
     }
 
     suspend fun setUseArtwork(enabled: Boolean) {

@@ -1,0 +1,246 @@
+package com.nuvio.tv.data.repository
+
+import android.util.Log
+import com.nuvio.tv.domain.model.Subtitle
+import com.nuvio.tv.ui.screens.player.PlayerSubtitleUtils
+import com.squareup.moshi.JsonAdapter
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Backup subtitle source that queries the public OpenSubtitles REST search (no account or API key,
+ * the documented generic user agent is enough) and returns every subtitle found, in every language.
+ *
+ * It exists because the addon route is keyed on the stream's file hash and on the IMDb season/episode
+ * pair. Some catalogues (anime above all) are indexed on OpenSubtitles with absolute episode numbers
+ * under season 1, so the addon returns nothing even though subtitles exist.
+ *
+ * Attempts, stopping at the first that returns results:
+ *  1. IMDb id + season + episode (as the addon would ask).
+ *  2. IMDb id + season 1 + absolute episode number (sum of earlier seasons from Cinemeta).
+ *  3. Search by the stream's file name.
+ */
+@Singleton
+class OpenSubtitlesRestSubtitleSource @Inject constructor(
+    okHttpClient: OkHttpClient
+) {
+    private val client: OkHttpClient = okHttpClient.newBuilder()
+        .callTimeout(CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .build()
+    private val listAdapter: JsonAdapter<List<Map<String, Any?>>> = Moshi.Builder().build().adapter(
+        Types.newParameterizedType(
+            List::class.java,
+            Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        )
+    )
+    private val mapAdapter: JsonAdapter<Map<String, Any?>> = Moshi.Builder().build().adapter(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+    private val cache = ConcurrentHashMap<String, List<Subtitle>>()
+
+    /**
+     * @param videoId stream video id, e.g. "tt2098220:2:72" for series or "tt0111161" for movies.
+     */
+    suspend fun fetch(
+        type: String,
+        id: String,
+        videoId: String?,
+        filename: String?,
+        languages: List<String>
+    ): List<Subtitle> = withContext(Dispatchers.IO) {
+        val target = parseTarget(type, id, videoId) ?: return@withContext emptyList()
+        val cacheKey = "${target.imdbDigits}:${target.season}:${target.episode}"
+        // The cache holds every language found; the preferred-language filter is applied on the way out.
+        cache[cacheKey]?.let { return@withContext filterToLanguages(it, languages) }
+
+        var results = search(target.pathFor(target.season, target.episode))
+        if (results.isEmpty() && target.season != null && target.episode != null && target.season > 1) {
+            val absolute = absoluteEpisode(target.imdbId, target.season, target.episode)
+            if (absolute != null && absolute != target.episode) {
+                results = search(target.pathFor(1, absolute))
+            }
+        }
+        if (results.isEmpty() && !filename.isNullOrBlank()) {
+            val query = filename.substringBeforeLast('.').take(MAX_QUERY_CHARS)
+            results = search("query-${encode(query.lowercase())}")
+        }
+        if (results.isNotEmpty()) cache[cacheKey] = results
+        val filtered = filterToLanguages(results, languages)
+        Log.d(TAG, "OpenSubtitles REST fallback for $videoId -> ${filtered.size} of ${results.size} subtitles")
+        filtered
+    }
+
+    private fun search(path: String): List<Subtitle> {
+        val request = Request.Builder()
+            .url("$BASE_URL/search/$path")
+            .header("User-Agent", USER_AGENT)
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "OpenSubtitles REST search failed: HTTP ${response.code}")
+                    return emptyList()
+                }
+                parseSearchResults(response.body?.string().orEmpty(), listAdapter)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "OpenSubtitles REST search error: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun absoluteEpisode(imdbId: String, season: Int, episode: Int): Int? {
+        val request = Request.Builder().url("$CINEMETA_URL/$imdbId.json").build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val root = mapAdapter.fromJson(response.body?.string().orEmpty()) ?: return null
+                val meta = root["meta"] as? Map<*, *> ?: return null
+                val videos = (meta["videos"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+                computeAbsoluteEpisode(
+                    seasonOf = videos.mapNotNull { video ->
+                        val s = (video["season"] as? Number)?.toInt() ?: return@mapNotNull null
+                        val e = (video["episode"] as? Number)?.toInt() ?: return@mapNotNull null
+                        s to e
+                    },
+                    season = season,
+                    episode = episode
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Cinemeta lookup for absolute episode failed: ${e.message}")
+            null
+        }
+    }
+
+    internal data class Target(
+        val imdbId: String,
+        val season: Int?,
+        val episode: Int?
+    ) {
+        val imdbDigits: String get() = imdbId.removePrefix("tt")
+
+        fun pathFor(seasonNumber: Int?, episodeNumber: Int?): String =
+            if (seasonNumber != null && episodeNumber != null) {
+                "episode-$episodeNumber/imdbid-$imdbDigits/season-$seasonNumber"
+            } else {
+                "imdbid-$imdbDigits"
+            }
+    }
+
+    companion object {
+        private const val TAG = "OpenSubtitlesRest"
+        private const val BASE_URL = "https://rest.opensubtitles.org"
+        private const val CINEMETA_URL = "https://v3-cinemeta.strem.io/meta/series"
+        private const val USER_AGENT = "TemporaryUserAgent"
+        private const val CALL_TIMEOUT_SEC = 12L
+        private const val MAX_QUERY_CHARS = 120
+        internal const val SOURCE_NAME = "OpenSubtitles"
+
+        // Same proxy the official Stremio OpenSubtitles addon serves: plain UTF-8 text, no .gz.
+        private const val DOWNLOAD_URL = "https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file"
+
+        private fun encode(value: String): String =
+            URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+        /**
+         * Keeps only subtitles in the user's preferred languages (Spanish variants count as one family).
+         * With no usable preference there is nothing to filter on, so everything is kept.
+         */
+        internal fun filterToLanguages(subtitles: List<Subtitle>, languages: List<String>): List<Subtitle> {
+            val targets = languages.filter { it.isNotBlank() }
+            if (targets.isEmpty()) return subtitles
+            return subtitles.filter { subtitle ->
+                targets.any { PlayerSubtitleUtils.matchesLanguageFamily(subtitle.lang, it) }
+            }
+        }
+
+        internal fun parseTarget(type: String, id: String, videoId: String?): Target? {
+            val isSeries = type.equals("series", ignoreCase = true) || type.equals("tv", ignoreCase = true)
+            val raw = (videoId?.takeIf { it.isNotBlank() } ?: id)
+            val parts = raw.split(':')
+            val imdbId = parts.firstOrNull()?.takeIf { it.startsWith("tt") && it.drop(2).all(Char::isDigit) }
+                ?: return null
+            if (!isSeries) return Target(imdbId, null, null)
+            val season = parts.getOrNull(1)?.toIntOrNull()
+            val episode = parts.getOrNull(2)?.toIntOrNull()
+            if (season == null || episode == null) return null
+            return Target(imdbId, season, episode)
+        }
+
+        /** Episode number counting every regular season before [season] (season 0 specials excluded). */
+        internal fun computeAbsoluteEpisode(seasonOf: List<Pair<Int, Int>>, season: Int, episode: Int): Int? {
+            if (seasonOf.isEmpty()) return null
+            val previous = seasonOf.count { (s, _) -> s in 1 until season }
+            return if (previous == 0) null else previous + episode
+        }
+
+        internal fun parseSearchResults(
+            body: String,
+            adapter: JsonAdapter<List<Map<String, Any?>>>
+        ): List<Subtitle> {
+            val rows = try {
+                adapter.fromJson(body)
+            } catch (e: Exception) {
+                null
+            } ?: return emptyList()
+            return rows
+                .mapNotNull { row ->
+                    val fileId = row["IDSubtitleFile"]?.toString()?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val rawLang = row["SubLanguageID"]?.toString()?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val downloads = row["SubDownloadsCnt"]?.toString()?.toIntOrNull() ?: 0
+                    downloads to Subtitle(
+                        id = "osrest-$fileId",
+                        url = "$DOWNLOAD_URL/$fileId",
+                        lang = normalizeLanguage(rawLang),
+                        addonName = SOURCE_NAME,
+                        addonLogo = null
+                    )
+                }
+                .distinctBy { it.second.id }
+                .sortedByDescending { it.first }
+                .map { it.second }
+        }
+
+        /** OpenSubtitles REST uses ISO 639-2/B plus a few of its own codes; the app expects 639-2/T. */
+        internal fun normalizeLanguage(code: String): String = when (code.lowercase()) {
+            "ger" -> "deu"
+            "fre" -> "fra"
+            "dut" -> "nld"
+            "chi", "zht", "zhe" -> "zho"
+            "cze" -> "ces"
+            "gre" -> "ell"
+            "rum" -> "ron"
+            "per" -> "fas"
+            "slo" -> "slk"
+            "mac" -> "mkd"
+            "may" -> "msa"
+            "geo" -> "kat"
+            "ice" -> "isl"
+            "arm" -> "hye"
+            "baq" -> "eus"
+            "bur" -> "mya"
+            "alb" -> "sqi"
+            "scc" -> "srp"
+            "pob", "pom" -> "por"
+            "spl" -> "es-419"
+            "spn" -> "spa"
+            else -> code.lowercase()
+        }
+    }
+}
