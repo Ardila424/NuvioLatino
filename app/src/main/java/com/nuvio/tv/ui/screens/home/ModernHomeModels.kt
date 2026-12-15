@@ -30,11 +30,16 @@ internal val YEAR_REGEX = Regex("""\b(19|20)\d{2}\b""")
 internal const val MODERN_HERO_TEXT_WIDTH_FRACTION = 0.42f
 internal const val MODERN_HERO_MEDIA_WIDTH_FRACTION = 0.72f
 internal const val MODERN_TRAILER_OVERSCAN_ZOOM = 1.35f
-internal const val MODERN_HERO_FOCUS_DEBOUNCE_MS = 140L
-internal const val MODERN_HERO_RAPID_NAV_SETTLE_MS = 160L
+internal const val MODERN_HERO_FOCUS_DEBOUNCE_MS = 220L
+internal const val MODERN_HERO_RAPID_NAV_SETTLE_MS = 280L
 internal const val MODERN_VERTICAL_HERO_SETTLE_MS = 120L
 /** Backdrop crossfade and title block transition. Shared so the text and picture stay in step. */
 internal const val MODERN_HERO_TRANSITION_MS = 160
+/** Longest the hero waits for a localized scene's backdrop and logo before showing it anyway. */
+internal const val HERO_SCENE_IMAGE_PRELOAD_TIMEOUT_MS = 400L
+
+/** Backdrop and logo of the localized hero scene; [key] changes when any of them does. */
+internal data class HeroSceneImages(val key: String, val backdrop: String?, val logo: String?)
 internal val MODERN_ROW_HEADER_FOCUS_INSET = 40.dp
 internal const val MODERN_CONTINUE_WATCHING_ROW_KEY = "continue_watching"
 internal const val MODERN_UPCOMING_ROW_KEY = "upcoming_section"
@@ -53,6 +58,42 @@ data class HeroLocalizedText(
     val description: String?,
     val logo: String?
 )
+
+/** Backdrop, preview and "hold the previous scene" flag the hero resolves for one item. */
+internal data class LocalizedHeroResolution(
+    val backdrop: String?,
+    val preview: HeroPreview,
+    val holdPreviousScene: Boolean
+)
+
+/**
+ * Decides what the hero shows for a catalog item when the Spanish (localized) text rule is on.
+ *
+ * Only the TMDB text in the configured language is ever shown: never the catalog/addon text, nor
+ * a previous item's text. While it is missing the previous scene is held ([holdPreviousScene]),
+ * until the text arrives and the scene's images are ready, so text, backdrop and logo switch
+ * together. If TMDB gave up on the item and nothing is stored, the catalog text is shown so the
+ * hero is never blank forever.
+ */
+internal fun resolveLocalizedHero(
+    base: HeroPreview,
+    text: HeroLocalizedText?,
+    enrichmentGaveUp: Boolean,
+    imagesReady: Boolean
+): LocalizedHeroResolution {
+    val backdrop = firstNonBlank(base.backdrop, base.imageUrl, base.poster)
+    if (text == null && enrichmentGaveUp) {
+        return LocalizedHeroResolution(backdrop, base, holdPreviousScene = false)
+    }
+    val title = text?.title?.takeIf { it.isNotBlank() }
+    val preview = base.copy(
+        title = title.orEmpty(),
+        description = if (title != null) text?.description else null,
+        logo = if (title != null) text?.logo else null,
+        textPending = title == null
+    )
+    return LocalizedHeroResolution(backdrop, preview, holdPreviousScene = title == null || !imagesReady)
+}
 
 @Immutable
 data class HeroPreview(

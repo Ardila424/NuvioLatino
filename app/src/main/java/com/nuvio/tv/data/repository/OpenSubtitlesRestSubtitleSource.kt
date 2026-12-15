@@ -26,7 +26,11 @@ import javax.inject.Singleton
  *
  * Attempts, stopping at the first that returns results:
  *  1. IMDb id + season + episode (as the addon would ask).
- *  2. IMDb id + season 1 + absolute episode number (sum of earlier seasons from Cinemeta).
+ *  2. IMDb id + season 1 + an absolute episode number. Two candidates are tried, because catalogues
+ *     disagree: the episode number as is (the season already continues the count) and the sum of the
+ *     earlier seasons from Cinemeta (the season restarts at 1). Results are labelled with the
+ *     episode OpenSubtitles says each file belongs to, so a wrong guess is visible. When the stream
+ *     file name mentions one of the numbers, that candidate is listed first.
  *  3. Search by the stream's file name.
  */
 @Singleton
@@ -64,10 +68,15 @@ class OpenSubtitlesRestSubtitleSource @Inject constructor(
 
         var results = search(target.pathFor(target.season, target.episode))
         if (results.isEmpty() && target.season != null && target.episode != null && target.season > 1) {
-            val absolute = absoluteEpisode(target.imdbId, target.season, target.episode)
-            if (absolute != null && absolute != target.episode) {
-                results = search(target.pathFor(1, absolute))
-            }
+            val summed = absoluteEpisode(target.imdbId, target.season, target.episode)
+            val candidates = orderAbsoluteCandidates(
+                asIs = target.episode,
+                summed = summed,
+                filename = filename
+            )
+            results = candidates
+                .flatMap { search(target.pathFor(1, it)) }
+                .distinctBy { it.id }
         }
         if (results.isEmpty() && !filename.isNullOrBlank()) {
             val query = filename.substringBeforeLast('.').take(MAX_QUERY_CHARS)
@@ -148,6 +157,7 @@ class OpenSubtitlesRestSubtitleSource @Inject constructor(
         private const val USER_AGENT = "TemporaryUserAgent"
         private const val CALL_TIMEOUT_SEC = 12L
         private const val MAX_QUERY_CHARS = 120
+        private const val MAX_LABEL_NAME_CHARS = 56
         internal const val SOURCE_NAME = "OpenSubtitles"
 
         // Same proxy the official Stremio OpenSubtitles addon serves: plain UTF-8 text, no .gz.
@@ -204,17 +214,66 @@ class OpenSubtitlesRestSubtitleSource @Inject constructor(
                     val rawLang = row["SubLanguageID"]?.toString()?.takeIf { it.isNotBlank() }
                         ?: return@mapNotNull null
                     val downloads = row["SubDownloadsCnt"]?.toString()?.toIntOrNull() ?: 0
+                    val fileName = row["SubFileName"]?.toString().orEmpty()
                     downloads to Subtitle(
                         id = "osrest-$fileId",
                         url = "$DOWNLOAD_URL/$fileId",
                         lang = normalizeLanguage(rawLang),
                         addonName = SOURCE_NAME,
-                        addonLogo = null
+                        addonLogo = null,
+                        label = buildLabel(
+                            rawLang = rawLang,
+                            fileName = fileName,
+                            season = row["SeriesSeason"]?.toString()?.toIntOrNull(),
+                            episode = row["SeriesEpisode"]?.toString()?.toIntOrNull()
+                        )
                     )
                 }
                 .distinctBy { it.second.id }
                 .sortedByDescending { it.first }
                 .map { it.second }
+        }
+
+        /**
+         * Absolute episode numbers to try under season 1, best guess first. When the stream file name
+         * has a standalone number equal to one candidate, that one goes first; otherwise the sum of
+         * the earlier seasons does (what stream addons following Cinemeta numbering serve).
+         */
+        internal fun orderAbsoluteCandidates(asIs: Int, summed: Int?, filename: String?): List<Int> {
+            val candidates = listOfNotNull(summed?.takeIf { it != asIs }, asIs)
+            val numbers = filename
+                ?.let { Regex("(?<![0-9])0*([0-9]{1,4})(?![0-9])").findAll(it).mapNotNull { m -> m.groupValues[1].toIntOrNull() }.toSet() }
+                .orEmpty()
+            val mentioned = candidates.filter { it in numbers }
+            return if (mentioned.size == 1) listOf(mentioned.first()) + candidates.filter { it != mentioned.first() } else candidates
+        }
+
+        /** Short language tag shown to the viewer: ES LAT, ES ESP, EN, PT-BR... */
+        internal fun languageTag(rawLang: String, fileName: String): String {
+            val code = rawLang.lowercase()
+            val hint = fileName.lowercase()
+            val latin = Regex("(?<![a-z])(lat|latino|latam|es-?419)(?![a-z])").containsMatchIn(hint)
+            val castilian = Regex("(?<![a-z])(castellano|es-?es|spain)(?![a-z])").containsMatchIn(hint)
+            return when {
+                code == "spl" || (code == "spa" && latin) -> "ES LAT"
+                code == "spn" || (code == "spa" && castilian) -> "ES ESP"
+                code == "spa" -> "ES"
+                code == "eng" -> "EN"
+                code == "pob" || code == "pom" -> "PT-BR"
+                code == "por" -> "PT"
+                else -> normalizeLanguage(code).uppercase()
+            }
+        }
+
+        /** "ES LAT · T1 E72 · file name", with the episode OpenSubtitles lists for the file. */
+        internal fun buildLabel(rawLang: String, fileName: String, season: Int?, episode: Int?): String {
+            val parts = mutableListOf(languageTag(rawLang, fileName))
+            if (episode != null && episode > 0) {
+                parts += if (season != null && season > 0) "T$season E$episode" else "E$episode"
+            }
+            val name = fileName.substringBeforeLast('.', fileName).trim().take(MAX_LABEL_NAME_CHARS)
+            if (name.isNotBlank()) parts += name
+            return parts.joinToString(" · ")
         }
 
         /** OpenSubtitles REST uses ISO 639-2/B plus a few of its own codes; the app expects 639-2/T. */

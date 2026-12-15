@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.home
 
+import com.nuvio.tv.ui.theme.LocalForceSmoothMode
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import androidx.activity.compose.ReportDrawnWhen
@@ -103,10 +104,13 @@ fun HomeScreen(
     }
     val initialCwResolved by viewModel.initialCwResolved.collectAsStateWithLifecycle()
     val effectiveAutoplayEnabled by viewModel.effectiveAutoplayEnabled.collectAsStateWithLifecycle()
+    // Per-profile smooth mode: Modern layout and default card style, without rewriting saved settings.
+    val forceSmooth = LocalForceSmoothMode.current
+    val effectiveHomeLayout = if (forceSmooth) HomeLayout.MODERN else uiState.homeLayout
     val hasCatalogContent = uiState.catalogRows.any { it.items.isNotEmpty() }
     val hasCollectionContent = uiState.homeRows.any { it is HomeRow.CollectionRow }
     val hasHeroContent = uiState.heroItems.isNotEmpty()
-    val modernPresentationReady = if (uiState.homeLayout != HomeLayout.MODERN) {
+    val modernPresentationReady = if (effectiveHomeLayout != HomeLayout.MODERN) {
         true
     } else {
         val hasModernPresentationRows by viewModel.hasModernPresentationRows.collectAsStateWithLifecycle()
@@ -121,8 +125,8 @@ fun HomeScreen(
     val homeRevealState = remember { MutableTransitionState(hasShownInitialHomeContent) }
     var posterOptionsTarget by remember { mutableStateOf<HomePosterOptionsTarget?>(null) }
 
-    LaunchedEffect(uiState.homeLayout) {
-        if (uiState.homeLayout != HomeLayout.MODERN) {
+    LaunchedEffect(effectiveHomeLayout) {
+        if (effectiveHomeLayout != HomeLayout.MODERN) {
             HeroBackdropState.update(null)
         }
     }
@@ -209,18 +213,22 @@ fun HomeScreen(
         }
     }
 
-    val posterCardStyle = remember(
-        uiState.posterCardWidthDp,
-        uiState.posterCardCornerRadiusDp
-    ) {
-        val computedHeightDp = (uiState.posterCardWidthDp * 1.5f).roundToInt()
-        PosterCardStyle(
-            width = uiState.posterCardWidthDp.dp,
-            height = computedHeightDp.dp,
-            cornerRadius = uiState.posterCardCornerRadiusDp.dp,
-            focusedBorderWidth = PosterCardDefaults.Style.focusedBorderWidth,
-            focusedScale = PosterCardDefaults.Style.focusedScale
-        )
+    val posterCardStyle = if (forceSmooth) {
+        PosterCardDefaults.Style
+    } else {
+        remember(
+            uiState.posterCardWidthDp,
+            uiState.posterCardCornerRadiusDp
+        ) {
+            val computedHeightDp = (uiState.posterCardWidthDp * 1.5f).roundToInt()
+            PosterCardStyle(
+                width = uiState.posterCardWidthDp.dp,
+                height = computedHeightDp.dp,
+                cornerRadius = uiState.posterCardCornerRadiusDp.dp,
+                focusedBorderWidth = PosterCardDefaults.Style.focusedBorderWidth,
+                focusedScale = PosterCardDefaults.Style.focusedScale
+            )
+        }
     }
 
     val noAddonsError = stringResource(R.string.home_empty_no_sources_title)
@@ -355,7 +363,7 @@ fun HomeScreen(
                                 )
                         }
                     ) {
-                        when (uiState.homeLayout) {
+                        when (effectiveHomeLayout) {
                             HomeLayout.CLASSIC -> ClassicHomeRoute(
                                 viewModel = viewModel,
                                 uiState = uiState,

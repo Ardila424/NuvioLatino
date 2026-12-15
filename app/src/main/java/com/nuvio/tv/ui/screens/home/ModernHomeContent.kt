@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import com.nuvio.tv.ui.theme.LocalForceSmoothMode
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -90,7 +91,10 @@ import com.nuvio.tv.ui.util.formatHeroRuntime
 import com.nuvio.tv.ui.util.recompositionHighlighter
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -155,19 +159,21 @@ fun ModernHomeContent(
     val sidebarExpanded = LocalSidebarExpanded.current
     val isSidebarExpanded = remember(sidebarExpanded) { derivedStateOf { sidebarExpanded } }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val useLandscapePosters = uiState.modernLandscapePostersEnabled
-    val alwaysShowLandscapeClearlogo = uiState.alwaysShowLandscapeClearlogo
-    val fullScreenBackdrop = uiState.modernHeroFullScreenBackdropEnabled
+    // Per-profile smooth mode: skips the expensive visual work without rewriting saved settings.
+    val forceSmooth = LocalForceSmoothMode.current
+    val useLandscapePosters = uiState.modernLandscapePostersEnabled && !forceSmooth
+    val alwaysShowLandscapeClearlogo = uiState.alwaysShowLandscapeClearlogo && !forceSmooth
+    val fullScreenBackdrop = uiState.modernHeroFullScreenBackdropEnabled && !forceSmooth
     val trailerPlaybackTarget = uiState.focusedPosterBackdropTrailerPlaybackTarget
     val effectiveAutoplayEnabled =
-        uiState.focusedPosterBackdropTrailerEnabled &&
-            (useLandscapePosters || uiState.focusedPosterBackdropExpandEnabled)
+        uiState.focusedPosterBackdropTrailerEnabled && !forceSmooth &&
+            (useLandscapePosters || (uiState.focusedPosterBackdropExpandEnabled && !forceSmooth))
     val landscapeExpandedCardMode =
         useLandscapePosters &&
             effectiveAutoplayEnabled &&
             trailerPlaybackTarget == FocusedPosterTrailerPlaybackTarget.EXPANDED_CARD
     val effectiveExpandEnabled =
-        (uiState.focusedPosterBackdropExpandEnabled && !useLandscapePosters) ||
+        (uiState.focusedPosterBackdropExpandEnabled && !forceSmooth && !useLandscapePosters) ||
             landscapeExpandedCardMode
     val shouldActivateFocusedPosterFlow =
         effectiveExpandEnabled ||
@@ -685,8 +691,8 @@ fun ModernHomeContent(
         }
     }
 
-    val portraitBaseWidth = uiState.posterCardWidthDp.dp
-    val portraitBaseHeight = uiState.posterCardHeightDp.dp
+    val portraitBaseWidth = (if (forceSmooth) 126 else uiState.posterCardWidthDp).dp
+    val portraitBaseHeight = (if (forceSmooth) 189 else uiState.posterCardHeightDp).dp
     val portraitModernPosterScale = 1.08f
     val landscapeModernPosterScale = 1.34f
     val portraitCatalogCardWidth = portraitBaseWidth * 0.84f * portraitModernPosterScale
@@ -721,7 +727,9 @@ fun ModernHomeContent(
                 if (backgroundTrailerController?.isRenderingFor(HOME_HERO_TRAILER_OWNER) != true) drawRect(rootBackgroundColor)
             }
     ) {
-            val posterCardCornerRadius = remember(uiState.posterCardCornerRadiusDp) { uiState.posterCardCornerRadiusDp.dp }
+            val posterCardCornerRadius = remember(uiState.posterCardCornerRadiusDp, forceSmooth) {
+                (if (forceSmooth) 12 else uiState.posterCardCornerRadiusDp).dp
+            }
             val rowHorizontalPadding = 52.dp
 
             val activeCarouselItemState = remember(carouselRows, rowByKey) {
@@ -738,7 +746,27 @@ fun ModernHomeContent(
                 }
             }
 
-            val resolvedHeroState = remember(activeCarouselItemState, enrichedPreviews, enrichingItemId, uiState.heroEnrichmentEnabled, uiState.heroLocalizedText, heroText, uiState.homeImdbRatingsVisibility, failedEnrichmentIds) {
+            // Images of the localized scene (backdrop + logo), preloaded before the scene is shown so
+            // that text, backdrop and logo switch on the same frame instead of text first.
+            val readySceneKeys = remember { mutableStateOf<Set<String>>(emptySet()) }
+            val localizedScene = remember(activeCarouselItemState, heroText, uiState.heroLocalizedText, activeRowKey) {
+                derivedStateOf {
+                    val item = activeCarouselItemState.value ?: return@derivedStateOf null
+                    val rowKey = activeRowKey.value
+                    if (!uiState.heroLocalizedText ||
+                        rowKey == MODERN_CONTINUE_WATCHING_ROW_KEY ||
+                        rowKey == MODERN_UPCOMING_ROW_KEY
+                    ) return@derivedStateOf null
+                    val id = item.metaPreview?.id ?: return@derivedStateOf null
+                    val text = heroText.value[id] ?: return@derivedStateOf null
+                    if (text.title.isNullOrBlank()) return@derivedStateOf null
+                    val base = item.heroPreview
+                    val backdrop = firstNonBlank(base.backdrop, base.imageUrl, base.poster)
+                    HeroSceneImages("$id|$backdrop|${text.logo}", backdrop, text.logo)
+                }
+            }
+
+            val resolvedHeroState = remember(activeCarouselItemState, enrichedPreviews, enrichingItemId, uiState.heroEnrichmentEnabled, uiState.heroLocalizedText, heroText, localizedScene, readySceneKeys, forceSmooth, uiState.homeImdbRatingsVisibility, failedEnrichmentIds) {
                 derivedStateOf {
                     val activeCarouselItem = activeCarouselItemState.value
                     val activeItemId = activeCarouselItem?.metaPreview?.id
@@ -751,30 +779,20 @@ fun ModernHomeContent(
                     val isProgressRow = localizedRowKey == MODERN_CONTINUE_WATCHING_ROW_KEY ||
                         localizedRowKey == MODERN_UPCOMING_ROW_KEY
                     if (uiState.heroLocalizedText && !isProgressRow && activeCarouselItem != null) {
-                        val base = activeCarouselItem.heroPreview
-                        val text = activeItemId?.let { heroText.value[it] }
-                        // TMDB failed for this item and nothing is stored: show the catalog text
-                        // as before, rather than leaving the hero blank forever.
-                        val enrichmentGaveUp = activeItemId != null && activeItemId in failedEnrichmentIds.value
-                        if (text == null && enrichmentGaveUp) {
-                            return@derivedStateOf Triple(
-                                firstNonBlank(base.backdrop, base.imageUrl, base.poster),
-                                base,
-                                false
-                            )
-                        }
-                        val title = text?.title?.takeIf { it.isNotBlank() }
-                        val localizedPreview = base.copy(
-                            title = title.orEmpty(),
-                            description = if (title != null) text?.description else null,
-                            logo = if (title != null) text?.logo else null,
-                            textPending = title == null
+                        val scene = localizedScene.value
+                        val resolution = resolveLocalizedHero(
+                            base = activeCarouselItem.heroPreview,
+                            text = activeItemId?.let { heroText.value[it] },
+                            enrichmentGaveUp = activeItemId != null && activeItemId in failedEnrichmentIds.value,
+                            imagesReady = scene == null || scene.key in readySceneKeys.value
                         )
-                        val localizedBackdrop = firstNonBlank(base.backdrop, base.imageUrl, base.poster)
-                        // While the Spanish text is pending, report enrichment as active. The hero then
-                        // keeps the whole previous scene (text, rating and backdrop) and switches all
-                        // of it together once the Spanish text arrives. No blank step.
-                        return@derivedStateOf Triple(localizedBackdrop, localizedPreview, title == null)
+                        // While the text is pending the hero keeps the whole previous scene and
+                        // switches all of it together once it arrives. No blank step.
+                        return@derivedStateOf Triple(
+                            resolution.backdrop,
+                            resolution.preview,
+                            resolution.holdPreviousScene
+                        )
                     }
                     val enrichingId = enrichingItemId.value
                     val enrichmentActive = enrichingId != null && enrichingId == activeItemId
@@ -820,7 +838,7 @@ fun ModernHomeContent(
                     // for this item, treat as pending to avoid showing un-enriched addon data.
                     // Exception: if enrichment already failed for this item, show addon data.
                     // Also treat as pending when activeCarouselItem is null (row not yet resolved).
-                    val heroEnrichmentEnabled = uiState.heroEnrichmentEnabled
+                    val heroEnrichmentEnabled = uiState.heroEnrichmentEnabled && !forceSmooth
                     val enrichmentFailed = activeItemId != null && activeItemId in failedEnrichmentIds.value
                     val effectiveEnrichmentActive = activeCarouselItem == null || enrichmentActive ||
                         (enrichedHero == null && activeItemId != null && heroEnrichmentEnabled && !enrichmentFailed)
@@ -1039,6 +1057,42 @@ fun ModernHomeContent(
                 }.coerceAtLeast(1)
             }
 
+            // Preload the localized scene's images with the same requests the hero uses (same size, so
+            // the memory-cache key matches), but never wait longer than the timeout.
+            val preloadContext = LocalContext.current
+            LaunchedEffect(heroMediaWidthPx, heroMediaHeightPx) {
+                val logoWidthPx = with(localDensity) { 220.dp.roundToPx() }
+                val logoHeightPx = with(localDensity) { 100.dp.roundToPx() }
+                snapshotFlow { localizedScene.value }.collectLatest { scene ->
+                    if (scene == null || scene.key in readySceneKeys.value) return@collectLatest
+                    withTimeoutOrNull(HERO_SCENE_IMAGE_PRELOAD_TIMEOUT_MS) {
+                        coroutineScope {
+                            scene.backdrop?.takeIf { it.isNotBlank() }?.let { url ->
+                                launch {
+                                    preloadContext.imageLoader.execute(
+                                        ImageRequest.Builder(preloadContext)
+                                            .data(url)
+                                            .size(width = heroMediaWidthPx, height = heroMediaHeightPx)
+                                            .build()
+                                    )
+                                }
+                            }
+                            scene.logo?.takeIf { it.isNotBlank() }?.let { url ->
+                                launch {
+                                    preloadContext.imageLoader.execute(
+                                        ImageRequest.Builder(preloadContext)
+                                            .data(url)
+                                            .size(width = logoWidthPx, height = logoHeightPx)
+                                            .build()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    readySceneKeys.value = (readySceneKeys.value + scene.key).toList().takeLast(48).toSet()
+                }
+            }
+
             val heroMediaModifier = remember(heroBackdropHeight, screenHeight, fullScreenBackdrop) {
                 if (fullScreenBackdrop) {
                     Modifier.align(Alignment.TopStart).fillMaxWidth().height(screenHeight)
@@ -1207,10 +1261,10 @@ fun ModernHomeContent(
                 landscapeCatalogCardHeight = landscapeCatalogCardHeight,
                 continueWatchingCardWidth = continueWatchingCardWidth,
                 continueWatchingCardHeight = continueWatchingCardHeight,
-                blurUnwatchedEpisodes = uiState.blurUnwatchedEpisodes,
+                blurUnwatchedEpisodes = uiState.blurUnwatchedEpisodes && !forceSmooth,
                 useEpisodeThumbnails = uiState.useEpisodeThumbnailsInCw,
                 continueWatchingCardStyle = continueWatchingStyle,
-                continueWatchingCornerRadius = uiState.posterCardCornerRadiusDp.dp,
+                continueWatchingCornerRadius = (if (forceSmooth) 12 else uiState.posterCardCornerRadiusDp).dp,
                 pendingRowFocusKey = pendingRowFocusKey,
                 pendingRowFocusIndex = pendingRowFocusIndex,
                 pendingRowFocusNonce = pendingRowFocusNonce,

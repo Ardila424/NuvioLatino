@@ -85,4 +85,40 @@ class OpenSubtitlesRestSubtitleSourceTest {
         assertEquals(listOf("osrest-1", "osrest-2", "osrest-3"), kept.map { it.id }.sorted())
         assertEquals(all, OpenSubtitlesRestSubtitleSource.filterToLanguages(all, emptyList()))
     }
+
+    @Test
+    fun labelsShowLanguageTagEpisodeAndFileName() {
+        val body = """
+            [
+              {"IDSubtitleFile":"1","SubLanguageID":"spa","SeriesSeason":"1","SeriesEpisode":"130",
+               "SubFileName":"[CR][LAT] Hunter x Hunter (2011) - S01E130 - Magic x to x Destroy.ass"},
+              {"IDSubtitleFile":"2","SubLanguageID":"spa","SeriesSeason":"1","SeriesEpisode":"130",
+               "SubFileName":"Hunter x Hunter - 130 [Espanol].ass"},
+              {"IDSubtitleFile":"3","SubLanguageID":"eng","SeriesSeason":"0","SeriesEpisode":"0"}
+            ]
+        """.trimIndent()
+        val labels = OpenSubtitlesRestSubtitleSource.parseSearchResults(body, adapter).associate { it.id to it.label }
+        assertEquals("ES LAT · T1 E130 · [CR][LAT] Hunter x Hunter (2011) - S01E130 - Magic x to ", labels["osrest-1"])
+        assertEquals("ES · T1 E130 · Hunter x Hunter - 130 [Espanol]", labels["osrest-2"])
+        assertEquals("EN", labels["osrest-3"])
+    }
+
+    @Test
+    fun languageTagsDistinguishSpanishVariants() {
+        assertEquals("ES LAT", OpenSubtitlesRestSubtitleSource.languageTag("spl", "x.srt"))
+        assertEquals("ES ESP", OpenSubtitlesRestSubtitleSource.languageTag("spn", "x.srt"))
+        assertEquals("ES LAT", OpenSubtitlesRestSubtitleSource.languageTag("spa", "Show.S01E01.LATINO.srt"))
+        assertEquals("ES ESP", OpenSubtitlesRestSubtitleSource.languageTag("spa", "Show.S01E01.castellano.srt"))
+        assertEquals("ES", OpenSubtitlesRestSubtitleSource.languageTag("spa", "Show.S01E01.srt"))
+        assertEquals("PT-BR", OpenSubtitlesRestSubtitleSource.languageTag("pob", "x.srt"))
+    }
+
+    @Test
+    fun absoluteCandidatesTryBothNumberingsAndPreferTheOneInTheFileName() {
+        // Cinemeta: season 2 restarts at 1 (58 + 72 = 130), but the catalogue may already be absolute (72).
+        assertEquals(listOf(130, 72), OpenSubtitlesRestSubtitleSource.orderAbsoluteCandidates(72, 130, null))
+        assertEquals(listOf(72, 130), OpenSubtitlesRestSubtitleSource.orderAbsoluteCandidates(72, 130, "Hunter x Hunter - 72 [1080p].mkv"))
+        assertEquals(listOf(130, 72), OpenSubtitlesRestSubtitleSource.orderAbsoluteCandidates(72, 130, "Hunter.x.Hunter.S02E130.mkv"))
+        assertEquals(listOf(72), OpenSubtitlesRestSubtitleSource.orderAbsoluteCandidates(72, null, null))
+    }
 }

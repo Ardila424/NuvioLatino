@@ -264,10 +264,18 @@ internal fun PlayerRuntimeController.filterToVisibleAddonSubtitles(
 
     if (preferredTargets.isEmpty()) return subtitles
 
+    // Latin American Spanish preferred: every Spanish variant (es, es-ES, spa...) is kept, since
+    // many sources only label their Spanish subtitles generically.
+    val mergeSpanishFamily = PlayerSubtitleUtils.normalizeLanguageCode(style.preferredLanguage) ==
+        SubtitleVisibilityPolicy.SPANISH_LATIN_AMERICA
+
     return subtitles.filter { subtitle ->
         PlayerSubtitleUtils.isUnknownLanguage(subtitle.lang) ||
             preferredTargets.any { target ->
-                PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target)
+                PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target) ||
+                    (mergeSpanishFamily &&
+                        PlayerSubtitleUtils.languageFamilyKey(target) == SubtitleVisibilityPolicy.SPANISH_FAMILY &&
+                        PlayerSubtitleUtils.matchesLanguageFamily(subtitle.lang, target))
             }
     }
 }
