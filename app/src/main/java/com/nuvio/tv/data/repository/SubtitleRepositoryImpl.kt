@@ -5,6 +5,8 @@ import android.util.Log
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.network.safeApiCall
 import com.nuvio.tv.data.local.AddonPreferences
+import com.nuvio.tv.data.local.PlayerSettingsDataStore
+import com.nuvio.tv.data.local.SUBTITLE_LANGUAGE_FORCED
 import com.nuvio.tv.data.mediaserver.ServerItemRef
 import com.nuvio.tv.data.remote.api.AddonApi
 import com.nuvio.tv.domain.model.Addon
@@ -26,7 +28,9 @@ import javax.inject.Inject
 class SubtitleRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     private val api: AddonApi,
-    private val addonRepository: AddonRepositoryImpl
+    private val addonRepository: AddonRepositoryImpl,
+    private val openSubtitlesRest: OpenSubtitlesRestSubtitleSource,
+    private val playerSettingsDataStore: PlayerSettingsDataStore
 ) : SubtitleRepository {
 
     companion object {
@@ -66,11 +70,9 @@ class SubtitleRepositoryImpl @Inject constructor(
         
         Log.d(TAG, "Found ${subtitleAddons.size} subtitle addons: ${subtitleAddons.map { it.name }}")
 
-        if (subtitleAddons.isEmpty()) {
-            return@withContext emptyList()
-        }
-
-        val total = subtitleAddons.size
+        // The REST backup runs next to the addons as one more source, so it also helps when no
+        // subtitle addon is installed.
+        val total = subtitleAddons.size + 1
         val completedCount = AtomicInteger(0)
         onProgress?.invoke(0, total, null)
 
@@ -78,7 +80,32 @@ class SubtitleRepositoryImpl @Inject constructor(
 
         // Fetch subtitles from all addons in parallel and stream results immediately
         val result = supervisorScope {
-            subtitleAddons.map { addon ->
+            val restBackup = async {
+                val subtitles = try {
+                    withTimeoutOrNull(PER_ADDON_TIMEOUT_MS) {
+                        openSubtitlesRest.fetch(requestType, id, videoId, filename, preferredSubtitleLanguages())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Exception fetching OpenSubtitles REST backup", e)
+                    null
+                }.orEmpty()
+                onProgress?.invoke(completedCount.incrementAndGet(), total, OpenSubtitlesRestSubtitleSource.SOURCE_NAME)
+                if (subtitles.isNotEmpty()) {
+                    val snapshot = synchronized(accumulatedSubtitles) {
+                        accumulatedSubtitles.addAll(subtitles)
+                        accumulatedSubtitles.toList()
+                    }
+                    if (onSubtitlesEmitted != null) {
+                        withContext(Dispatchers.Main.immediate) {
+                            onSubtitlesEmitted.invoke(snapshot)
+                        }
+                    }
+                }
+                subtitles
+            }
+            val addonResults = subtitleAddons.map { addon ->
                 async {
                     val addonStartMs = System.currentTimeMillis()
                     val subtitles = try {
@@ -117,13 +144,26 @@ class SubtitleRepositoryImpl @Inject constructor(
                         emptyList()
                     }
                 }
-            }.awaitAll().flatten()
+            }
+            (addonResults + restBackup).awaitAll().flatten()
         }
         Log.d(
             TAG,
             "Subtitle fetch completed total=${result.size} fromAddons=${subtitleAddons.size} in ${System.currentTimeMillis() - startedAtMs}ms"
         )
         result
+    }
+
+    /** Preferred and secondary subtitle languages from settings; "none"/"forced" are not languages. */
+    private suspend fun preferredSubtitleLanguages(): List<String> = try {
+        val style = playerSettingsDataStore.playerSettings.first().subtitleStyle
+        listOfNotNull(style.preferredLanguage, style.secondaryPreferredLanguage)
+            .filter { it.isNotBlank() && !it.equals("none", ignoreCase = true) && it != SUBTITLE_LANGUAGE_FORCED }
+            .distinct()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
     }
 
     private fun canonicalSubtitleType(type: String): String {
