@@ -140,6 +140,8 @@ fun StreamBadgeChips(
             visibleBadges.forEach { badge ->
                 if (badge.imageURL.isNotBlank()) {
                     StreamImportedBadgeChip(badge = badge)
+                } else if (badge.tagStyle == StreamBadge.STYLE_LABEL) {
+                    StreamLabelBadgeChip(badge = badge)
                 } else {
                     StreamTextBadgeChip(badge = badge)
                 }
@@ -361,6 +363,32 @@ private fun StreamFileSizeBadge(bytes: Long) {
             text = stringResource(R.string.streams_size, label),
             style = MaterialTheme.typography.labelSmall,
             color = Color.White
+        )
+    }
+}
+
+/** A source's own badge: its name on its colour, shaped as the file size badge. */
+@Composable
+private fun StreamLabelBadgeChip(badge: StreamBadge) {
+    val background = remember(badge.tagColor) { badge.tagColor.toBadgeColorOrNull() ?: Color(0xFF0A0C0C) }
+    val text = remember(badge.textColor) { badge.textColor.toBadgeColorOrNull() ?: Color.White }
+    val border = remember(badge.borderColor) { badge.borderColor.toBadgeColorOrNull() ?: background }
+    val label = com.nuvio.tv.core.usenet.BuiltInUsenetService.badgeText(badge.name)?.let { (id, episode) ->
+        if (episode != null) stringResource(id, episode) else stringResource(id)
+    } ?: badge.name
+    Box(
+        modifier = Modifier
+            .height(20.dp)
+            .clip(BadgeChipShape)
+            .background(background, BadgeChipShape)
+            .border(NuvioTheme.spacing.hairline, border, BadgeChipShape)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = text
         )
     }
 }

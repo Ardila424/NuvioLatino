@@ -66,6 +66,7 @@ import com.nuvio.tv.data.local.NightMode
 import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
 import com.nuvio.tv.core.streams.SpanishAudioRegion
 import com.nuvio.tv.core.streams.SpanishAudioRegionClassifier
+import com.nuvio.tv.ui.util.dpadRepeatThrottle
 import com.nuvio.tv.ui.util.languageCodeToName
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -276,6 +277,9 @@ private fun AudioTracksContent(
         modifier = Modifier
             .heightIn(max = 620.dp)
             .fillMaxWidth()
+            // A held key repeats faster than a slow box moves focus here over playback, which
+            // starves frames: the list freezes, then jumps on release.
+            .dpadRepeatThrottle()
     ) {
         items(items = tracks, key = { track -> track.index }) { track ->
             AudioTrackCard(
@@ -320,7 +324,7 @@ private fun AudioTrackCard(
                 this.selected = isSelected
             }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .focusProperties { right = rightFocusRequester }
+            .focusProperties { end = rightFocusRequester }
             .onFocusChanged { if (it.isFocused) onFocused() },
         colors = CardDefaults.colors(
             containerColor = if (isSelected) NuvioTheme.colors.Secondary else Color.Transparent,
@@ -652,7 +656,7 @@ private fun AudioControlsContent(
                         .fillMaxWidth()
                         .focusRequester(nightModeFocusRequester)
                         .focusProperties {
-                            left = persistLeftFocusRequester
+                            start = persistLeftFocusRequester
                             up = persistUpFocusRequester
                             down = persistFocusRequester
                         },
@@ -696,7 +700,7 @@ private fun AudioControlsContent(
                         }
                     }
                     .focusProperties {
-                        left = persistLeftFocusRequester
+                        start = persistLeftFocusRequester
                         up = if (isNightModeAvailable) nightModeFocusRequester else persistUpFocusRequester
                     },
                 colors = CardDefaults.colors(
@@ -855,8 +859,8 @@ private fun StepCard(
             .focusRequester(focusRequester)
             .focusProperties {
                 canFocus = enabled
-                left = leftFocusRequester
-                right = rightFocusRequester
+                start = leftFocusRequester
+                end = rightFocusRequester
                 upFocusRequester?.let { up = it }
                 downFocusRequester?.let { down = it }
             },

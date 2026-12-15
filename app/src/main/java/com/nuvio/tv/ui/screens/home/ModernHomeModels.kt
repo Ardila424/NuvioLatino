@@ -5,6 +5,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import coil3.memory.MemoryCache
+import com.nuvio.tv.core.image.CustomPosterFallbackInterceptor
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.Collection
 import com.nuvio.tv.domain.model.CollectionFolder
@@ -14,6 +16,7 @@ import com.nuvio.tv.domain.model.stableKey
 import com.nuvio.tv.ui.util.localizeEpisodeTitle
 import com.nuvio.tv.ui.util.localizedContentType
 import com.nuvio.tv.ui.util.computeAirDateBadgeText
+import com.nuvio.tv.ui.util.computePremiereBadgeText
 import com.nuvio.tv.ui.util.formatHeroRuntime
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.R
@@ -27,11 +30,16 @@ internal val YEAR_REGEX = Regex("""\b(19|20)\d{2}\b""")
 internal const val MODERN_HERO_TEXT_WIDTH_FRACTION = 0.42f
 internal const val MODERN_HERO_MEDIA_WIDTH_FRACTION = 0.72f
 internal const val MODERN_TRAILER_OVERSCAN_ZOOM = 1.35f
-internal const val MODERN_HERO_FOCUS_DEBOUNCE_MS = 140L
-internal const val MODERN_HERO_RAPID_NAV_SETTLE_MS = 160L
+internal const val MODERN_HERO_FOCUS_DEBOUNCE_MS = 220L
+internal const val MODERN_HERO_RAPID_NAV_SETTLE_MS = 280L
 internal const val MODERN_VERTICAL_HERO_SETTLE_MS = 120L
 /** Backdrop crossfade and title block transition. Shared so the text and picture stay in step. */
 internal const val MODERN_HERO_TRANSITION_MS = 160
+/** Longest the hero waits for a localized scene's backdrop and logo before showing it anyway. */
+internal const val HERO_SCENE_IMAGE_PRELOAD_TIMEOUT_MS = 400L
+
+/** Backdrop and logo of the localized hero scene; [key] changes when any of them does. */
+internal data class HeroSceneImages(val key: String, val backdrop: String?, val logo: String?)
 internal val MODERN_ROW_HEADER_FOCUS_INSET = 40.dp
 internal const val MODERN_CONTINUE_WATCHING_ROW_KEY = "continue_watching"
 internal const val MODERN_UPCOMING_ROW_KEY = "upcoming_section"
@@ -50,6 +58,42 @@ data class HeroLocalizedText(
     val description: String?,
     val logo: String?
 )
+
+/** Backdrop, preview and "hold the previous scene" flag the hero resolves for one item. */
+internal data class LocalizedHeroResolution(
+    val backdrop: String?,
+    val preview: HeroPreview,
+    val holdPreviousScene: Boolean
+)
+
+/**
+ * Decides what the hero shows for a catalog item when the Spanish (localized) text rule is on.
+ *
+ * Only the TMDB text in the configured language is ever shown: never the catalog/addon text, nor
+ * a previous item's text. While it is missing the previous scene is held ([holdPreviousScene]),
+ * until the text arrives and the scene's images are ready, so text, backdrop and logo switch
+ * together. If TMDB gave up on the item and nothing is stored, the catalog text is shown so the
+ * hero is never blank forever.
+ */
+internal fun resolveLocalizedHero(
+    base: HeroPreview,
+    text: HeroLocalizedText?,
+    enrichmentGaveUp: Boolean,
+    imagesReady: Boolean
+): LocalizedHeroResolution {
+    val backdrop = firstNonBlank(base.backdrop, base.imageUrl, base.poster)
+    if (text == null && enrichmentGaveUp) {
+        return LocalizedHeroResolution(backdrop, base, holdPreviousScene = false)
+    }
+    val title = text?.title?.takeIf { it.isNotBlank() }
+    val preview = base.copy(
+        title = title.orEmpty(),
+        description = if (title != null) text?.description else null,
+        logo = if (title != null) text?.logo else null,
+        textPending = title == null
+    )
+    return LocalizedHeroResolution(backdrop, preview, holdPreviousScene = title == null || !imagesReady)
+}
 
 @Immutable
 data class HeroPreview(
@@ -185,6 +229,33 @@ internal data class ModernHeroSceneState(
     val fullScreenBackdrop: Boolean
 )
 
+internal fun resolveHeroSceneState(
+    currentLive: ModernHeroSceneState,
+    stable: ModernHeroSceneState?,
+    isScrolling: Boolean,
+    isRapidNav: Boolean
+): ModernHeroSceneState {
+    val stableHasPreview = stable?.preview?.title?.isNotBlank() == true
+    val frozenStable = when {
+        // During vertical scroll: freeze stable to avoid flashing
+        // transient addon data before enrichment completes
+        isScrolling && stableHasPreview -> stable
+        // During rapid horizontal nav: freeze to avoid backdrop flashing
+        isRapidNav && stable != null -> stable
+        // Normal: show live state
+        else -> null
+    }
+    return frozenStable?.copy(
+        shouldPlayTrailer = currentLive.shouldPlayTrailer,
+        trailerFirstFrameRendered = currentLive.trailerFirstFrameRendered,
+        trailerUrl = currentLive.trailerUrl,
+        trailerAudioUrl = currentLive.trailerAudioUrl,
+        trailerPlaybackKey = currentLive.trailerPlaybackKey,
+        trailerMuted = currentLive.trailerMuted,
+        fullScreenBackdrop = currentLive.fullScreenBackdrop
+    ) ?: currentLive
+}
+
 internal data class ModernCatalogRowBuildCacheEntry(
     val source: CatalogRow,
     val useLandscapePosters: Boolean,
@@ -297,6 +368,28 @@ internal fun ModernCarouselItem.catalogCardRequestMetrics(
     return base.copy(width = maxOf(base.width, expandedWidth))
 }
 
+internal fun ModernCarouselItem.cardImageFallbackUrl(landscapeCustomPoster: Boolean): String? =
+    if (landscapeCustomPoster) {
+        metaPreview?.background ?: heroPreview.backdrop ?: metaPreview?.rawPosterUrl
+    } else {
+        metaPreview?.rawPosterUrl
+    }
+
+internal fun cardImageMemoryCacheKey(
+    url: String,
+    widthPx: Int,
+    heightPx: Int,
+    fallbackUrl: String?,
+    revalidationKey: Int = 0
+): MemoryCache.Key {
+    val key = "${url}_${widthPx}x${heightPx}_v$revalidationKey"
+    return if (!fallbackUrl.isNullOrBlank() && fallbackUrl != url) {
+        MemoryCache.Key(key, mapOf(CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to fallbackUrl))
+    } else {
+        MemoryCache.Key(key)
+    }
+}
+
 
 internal fun buildContinueWatchingItem(
     item: ContinueWatchingItem,
@@ -320,7 +413,10 @@ internal fun buildContinueWatchingItem(
             )
         }
         is ContinueWatchingItem.NextUp -> {
-            if (item.info.isReleaseAlert) {
+            if (item.info.isPremiere) {
+                computePremiereBadgeText(context, item.info.released, item.info.airDateLabel)
+                    ?: context.getString(R.string.cw_premiere)
+            } else if (item.info.isReleaseAlert) {
                 if (item.info.isNewSeasonRelease) {
                     context.getString(R.string.cw_new_season)
                 } else {
@@ -652,22 +748,44 @@ internal fun extractYearOrRange(releaseInfo: String?): String? {
 private var cachedDateFormatLocale: java.util.Locale? = null
 @Volatile
 private var cachedDateFormatPattern: String? = null
+private const val FORMATTED_RELEASE_DATE_CACHE_SIZE = 256
+private val formattedReleaseDateCache = object : LinkedHashMap<String, String>(
+    FORMATTED_RELEASE_DATE_CACHE_SIZE,
+    0.75f,
+    true
+) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+        return size > FORMATTED_RELEASE_DATE_CACHE_SIZE
+    }
+}
 
 internal fun extractYearText(type: ContentType, releaseInfo: String?, released: String?, showFullDate: Boolean = true): String? {
     if (showFullDate && type == ContentType.MOVIE) {
-        val full = released
-            ?.let {
-                // Try OffsetDateTime first (addon format: "2024-03-15T00:00:00.000Z"),
-                // then LocalDate (TMDB collection format: "2024-03-15"). (#2516)
-                runCatching { java.time.OffsetDateTime.parse(it).toLocalDate() }.getOrNull()
-                    ?: runCatching { java.time.LocalDate.parse(it) }.getOrNull()
+        val rawReleased = released?.takeIf { it.isNotBlank() }
+        if (rawReleased != null) {
+            val locale = java.util.Locale.getDefault()
+            val zoneId = java.time.ZoneId.systemDefault()
+            val cacheKey = "$rawReleased|${locale.toLanguageTag()}|${zoneId.id}"
+            synchronized(formattedReleaseDateCache) {
+                formattedReleaseDateCache[cacheKey]
+            }?.let { return it }
+
+            // Try OffsetDateTime first when an ISO time component is present
+            // (addon format: "2024-03-15T00:00:00.000Z"), otherwise parse as
+            // LocalDate (TMDB collection format: "2024-03-15"). (#2516)
+            val parsedDate = if (rawReleased.contains('T')) {
+                runCatching { java.time.OffsetDateTime.parse(rawReleased).toLocalDate() }.getOrNull()
+                    ?: runCatching { java.time.LocalDate.parse(rawReleased) }.getOrNull()
+            } else {
+                runCatching { java.time.LocalDate.parse(rawReleased) }.getOrNull()
             }
-            ?.let {
-                val locale = java.util.Locale.getDefault()
+            val full = parsedDate?.let { date ->
                 val pattern = if (locale == cachedDateFormatLocale && cachedDateFormatPattern != null) {
                     cachedDateFormatPattern!!
                 } else {
-                    android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMMy").also { p ->
+                    (android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMMy")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "d MMMM yyyy").also { p ->
                         cachedDateFormatPattern = p
                         cachedDateFormatLocale = locale
                     }
@@ -678,9 +796,15 @@ internal fun extractYearText(type: ContentType, releaseInfo: String?, released: 
                 // instead of the genitive "czerwca" used in full dates), while
                 // SimpleDateFormat uses the inflected form expected in date context.
                 java.text.SimpleDateFormat(pattern, locale)
-                    .format(java.util.Date(it.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()))
+                    .format(java.util.Date(date.atStartOfDay(zoneId).toInstant().toEpochMilli()))
+                    .also { formatted ->
+                        synchronized(formattedReleaseDateCache) {
+                            formattedReleaseDateCache[cacheKey] = formatted
+                        }
+                    }
             }
-        if (full != null) return full
+            if (full != null) return full
+        }
     }
     return extractYearOrRange(releaseInfo)
 }
