@@ -107,8 +107,14 @@ try {
     git add $gradlePath
     git commit -m "release: $tag"
     if ($LASTEXITCODE -ne 0) { Fail "No pude crear el commit de la versión." }
+    # git push prints progress to stderr; with ErrorActionPreference=Stop that aborts the script
+    # even when the push worked. Judge it by its exit code instead.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     git push origin main
-    if ($LASTEXITCODE -ne 0) { Fail "No pude subir main." }
+    $pushExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousErrorAction
+    if ($pushExit -ne 0) { Fail "No pude subir main." }
 
     if ($SkipUpload) {
         Write-Host "Build y commit listos. Subida omitida (-SkipUpload)." -ForegroundColor Yellow
