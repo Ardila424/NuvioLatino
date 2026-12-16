@@ -1,12 +1,16 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.streams.LatinoTrackPick
 import com.nuvio.tv.core.streams.NativeStreamBadgeDetector
 import com.nuvio.tv.core.streams.ProbeAudioTrack
 import com.nuvio.tv.core.streams.ProbeProvenance
+import com.nuvio.tv.core.streams.SpanishAudioRegion
 import com.nuvio.tv.core.streams.SpanishAudioRegionClassifier
 import com.nuvio.tv.core.streams.StreamAudioProbeResult
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamDebridCacheState
+import java.util.Locale
 
 enum class VerdictLevel {
     PROBED,
@@ -15,6 +19,17 @@ enum class VerdictLevel {
     NONE
 }
 
+enum class CannotProbeReason {
+    UNCACHED_MARKER,
+    NOT_CACHED_DEBRID
+}
+
+data class GroupStatSummary(
+    val group: String,
+    val latinoCount: Int,
+    val totalCount: Int
+)
+
 data class VerdictExplanation(
     val level: VerdictLevel,
     val provenance: ProbeProvenance?,
@@ -22,7 +37,11 @@ data class VerdictExplanation(
     val provider: String?,
     val trackLines: List<String>,
     val latinoPick: LatinoTrackPick?,
-    val nameMarker: String?
+    val nameMarker: String?,
+    val canProbe: Boolean = true,
+    val cannotProbeReason: CannotProbeReason? = null,
+    val ambiguousSpanishTrackCount: Int = 0,
+    val groupStat: GroupStatSummary? = null
 )
 
 object VerdictExplainer {
@@ -31,10 +50,13 @@ object VerdictExplainer {
         stream: Stream,
         cached: StreamAudioProbeResult?,
         inherited: StreamAudioProbeResult.Success? = null,
-        latinTitles: List<String> = emptyList()
+        latinTitles: List<String> = emptyList(),
+        groupStats: Map<String, ReleaseGroupLatinoStats.GroupStat> = emptyMap()
     ): VerdictExplanation {
         val provider = stream.clientResolve?.service
         val marker = NativeStreamBadgeDetector.findExplicitLatinoMarker(stream)
+        val (canProbe, cannotProbeReason) = probeEligibility(stream)
+        val groupStat = buildGroupStat(stream, groupStats)
 
         if (cached is StreamAudioProbeResult.Success) {
             val pick = cached.latinoPick()
@@ -45,7 +67,11 @@ object VerdictExplainer {
                 provider = provider,
                 trackLines = formatTrackLines(cached.tracks, pick),
                 latinoPick = pick,
-                nameMarker = marker
+                nameMarker = marker,
+                canProbe = canProbe,
+                cannotProbeReason = cannotProbeReason,
+                ambiguousSpanishTrackCount = countAmbiguousSpanishTracks(cached.tracks, pick),
+                groupStat = groupStat
             )
         }
 
@@ -58,7 +84,11 @@ object VerdictExplainer {
                 provider = provider,
                 trackLines = formatTrackLines(inherited.tracks, pick),
                 latinoPick = pick,
-                nameMarker = marker
+                nameMarker = marker,
+                canProbe = canProbe,
+                cannotProbeReason = cannotProbeReason,
+                ambiguousSpanishTrackCount = countAmbiguousSpanishTracks(inherited.tracks, pick),
+                groupStat = groupStat
             )
         }
 
@@ -73,7 +103,10 @@ object VerdictExplainer {
                 provider = provider,
                 trackLines = emptyList(),
                 latinoPick = null,
-                nameMarker = marker ?: "Latino"
+                nameMarker = marker ?: "Latino",
+                canProbe = canProbe,
+                cannotProbeReason = cannotProbeReason,
+                groupStat = groupStat
             )
         }
 
@@ -84,7 +117,57 @@ object VerdictExplainer {
             provider = provider,
             trackLines = emptyList(),
             latinoPick = null,
-            nameMarker = null
+            nameMarker = null,
+            canProbe = canProbe,
+            cannotProbeReason = cannotProbeReason,
+            groupStat = groupStat
+        )
+    }
+
+    internal fun probeEligibility(stream: Stream): Pair<Boolean, CannotProbeReason?> {
+        // Explicit "not cached" flags from the addon/debrid first, then textual markers like [TB⬇].
+        if (stream.clientResolve?.isCached == false ||
+            stream.debridCacheStatus?.state == StreamDebridCacheState.NOT_CACHED
+        ) {
+            return false to CannotProbeReason.NOT_CACHED_DEBRID
+        }
+        if (NativeStreamBadgeDetector.hasUncachedDebridMarker(stream)) {
+            return false to CannotProbeReason.UNCACHED_MARKER
+        }
+        val resolve = stream.clientResolve ?: return true to null
+        if (!resolve.type.equals("debrid", ignoreCase = true)) return true to null
+        val isCached = resolve.isCached == true ||
+            stream.debridCacheStatus?.state == StreamDebridCacheState.CACHED
+        return if (isCached) true to null else false to CannotProbeReason.NOT_CACHED_DEBRID
+    }
+
+    private fun countAmbiguousSpanishTracks(
+        tracks: List<ProbeAudioTrack>,
+        pick: LatinoTrackPick?
+    ): Int {
+        if (pick != null) return 0
+        val genericCount = tracks.count { track ->
+            SpanishAudioRegionClassifier.classify(
+                language = track.language,
+                languageBcp47 = track.languageBcp47,
+                name = track.name
+            ) == SpanishAudioRegion.SPANISH
+        }
+        return if (genericCount >= 2) genericCount else 0
+    }
+
+    private fun buildGroupStat(
+        stream: Stream,
+        groupStats: Map<String, ReleaseGroupLatinoStats.GroupStat>
+    ): GroupStatSummary? {
+        val group = ReleaseGroupLatinoStats.groupOf(stream) ?: return null
+        val stat = groupStats[group] ?: return null
+        val total = stat.latino + stat.noLatino
+        if (total <= 0) return null
+        return GroupStatSummary(
+            group = group.uppercase(Locale.ROOT),
+            latinoCount = stat.latino,
+            totalCount = total
         )
     }
 

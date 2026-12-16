@@ -31,7 +31,7 @@ internal object StreamBundleFixture {
         val quickFilter = runCatching { StreamQuickFilter.valueOf(bundle.selectedQuickFilter) }
             .getOrDefault(StreamQuickFilter.ALL)
         val sortMode = runCatching { StreamSortMode.valueOf(bundle.selectedSortMode) }
-            .getOrDefault(StreamSortMode.MEJOR_CON_LATINO)
+            .getOrDefault(StreamSortMode.CALIDAD)
         return LoadedBundle(
             bundle = bundle,
             streams = streams,

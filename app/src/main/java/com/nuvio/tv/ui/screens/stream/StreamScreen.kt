@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
@@ -628,6 +631,7 @@ fun StreamScreen(
             VerdictExplanationDialog(
                 explanation = explanation,
                 isReprobing = uiState.verdictReprobeInProgress,
+                showDiagnosticFeedback = NuvioEvents.isEnabled(),
                 onReprobe = { viewModel.reprobe(explainedStream) },
                 onReportWrong = { userSays -> viewModel.reportWrongVerdict(explainedStream, userSays) },
                 onDismiss = { viewModel.dismissVerdict() }
@@ -852,7 +856,7 @@ private fun RightStreamSection(
     selectedAddonFilter: String?,
     allStreams: List<Stream> = emptyList(),
     selectedQuickFilter: StreamQuickFilter = StreamQuickFilter.ALL,
-    selectedSortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+    selectedSortMode: StreamSortMode = StreamSortMode.CALIDAD,
     onQuickFilterSelected: (StreamQuickFilter) -> Unit = {},
     onSortModeSelected: (StreamSortMode) -> Unit = {},
     onVerifyMore: () -> Unit = {},
@@ -1399,7 +1403,7 @@ private fun StreamsList(
     orderedAddonNames: List<String> = emptyList(),
     onRequestChipFocus: (Int) -> Unit = {},
     selectedQuickFilter: StreamQuickFilter = StreamQuickFilter.ALL,
-    selectedSortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+    selectedSortMode: StreamSortMode = StreamSortMode.CALIDAD,
     showLatinoBadges: Boolean = true,
     onRequestQuickFilterFocus: (() -> Unit)? = null,
     onUserNavigatedFromFirstResult: () -> Unit = {},
@@ -1951,15 +1955,22 @@ internal fun PlayerChoiceDialog(
 internal fun VerdictExplanationDialog(
     explanation: VerdictExplanation,
     isReprobing: Boolean,
+    showDiagnosticFeedback: Boolean = NuvioEvents.isEnabled(),
     onReprobe: () -> Unit,
     onReportWrong: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val focusRequester = remember { FocusRequester() }
+    val primaryButtonFocusRequester = remember { FocusRequester() }
+    val feedbackFocusRequester = remember { FocusRequester() }
     var showFeedbackChoices by remember(explanation) { mutableStateOf(false) }
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.8f).dp
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+    LaunchedEffect(showFeedbackChoices) {
+        if (showFeedbackChoices) {
+            feedbackFocusRequester.requestFocus()
+        } else {
+            primaryButtonFocusRequester.requestFocus()
+        }
     }
 
     val titleText = when (explanation.level) {
@@ -1973,15 +1984,32 @@ internal fun VerdictExplanationDialog(
         explanation.probedAtMs?.let(::formatRelativeProbeAge)
     }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    val cannotProbeMessage = when (explanation.cannotProbeReason) {
+        CannotProbeReason.UNCACHED_MARKER -> stringResource(R.string.verdict_probe_blocked_uncached_marker)
+        CannotProbeReason.NOT_CACHED_DEBRID -> stringResource(R.string.verdict_probe_blocked_not_cached)
+        null -> null
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = {
+            if (showFeedbackChoices) {
+                showFeedbackChoices = false
+            } else {
+                onDismiss()
+            }
+        },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Box(
             modifier = Modifier
+                .width(580.dp)
+                .heightIn(max = maxDialogHeight)
                 .clip(RoundedCornerShape(NuvioTheme.radii.xl))
                 .background(NuvioTheme.colors.BackgroundCard)
         ) {
             Column(
                 modifier = Modifier
-                    .width(520.dp)
+                    .fillMaxWidth()
                     .padding(NuvioTheme.spacing.xl),
                 verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
             ) {
@@ -2014,79 +2042,151 @@ internal fun VerdictExplanationDialog(
                     )
                 }
 
-                if (explanation.trackLines.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        explanation.trackLines.forEach { line ->
+                explanation.groupStat?.let { stat ->
+                    Text(
+                        text = stringResource(
+                            R.string.verdict_group_stat,
+                            stat.group,
+                            stat.latinoCount,
+                            stat.totalCount
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.colors.Secondary
+                    )
+                }
+
+                if (showFeedbackChoices) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+                    ) {
+                        item(key = "feedback_prompt") {
                             Text(
-                                text = line,
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = stringResource(R.string.verdict_wrong_prompt),
+                                style = MaterialTheme.typography.titleSmall,
                                 color = NuvioTheme.colors.TextPrimary
+                            )
+                        }
+                        item(key = "wrong_not_latino") {
+                            VerdictDialogActionButton(
+                                label = stringResource(R.string.verdict_wrong_not_latino),
+                                onClick = { onReportWrong("NOT_LATINO") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(feedbackFocusRequester)
+                            )
+                        }
+                        item(key = "wrong_is_latino") {
+                            VerdictDialogActionButton(
+                                label = stringResource(R.string.verdict_wrong_is_latino),
+                                onClick = { onReportWrong("IS_LATINO") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item(key = "wrong_is_castellano") {
+                            VerdictDialogActionButton(
+                                label = stringResource(R.string.verdict_wrong_is_castellano),
+                                onClick = { onReportWrong("IS_CASTELLANO") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item(key = "wrong_back") {
+                            VerdictDialogActionButton(
+                                label = stringResource(R.string.verdict_btn_close),
+                                onClick = { showFeedbackChoices = false },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
                 } else {
-                    Text(
-                        text = stringResource(R.string.verdict_no_tracks),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NuvioTheme.extendedColors.textSecondary
-                    )
-                }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (explanation.ambiguousSpanishTrackCount >= 2) {
+                            item(key = "ambiguous_spanish_notice") {
+                                VerdictDialogInfoItem(
+                                    text = stringResource(
+                                        R.string.verdict_ambiguous_spanish_notice,
+                                        explanation.ambiguousSpanishTrackCount
+                                    ),
+                                    isWarning = true
+                                )
+                            }
+                        }
 
-                Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+                        if (explanation.trackLines.isNotEmpty()) {
+                            items(
+                                items = explanation.trackLines,
+                                key = { it }
+                            ) { line ->
+                                VerdictDialogInfoItem(text = line, isWarning = false)
+                            }
+                        } else if (explanation.level == VerdictLevel.BY_NAME || explanation.level == VerdictLevel.NONE) {
+                            item(key = "unverified_hint") {
+                                VerdictDialogInfoItem(
+                                    text = stringResource(R.string.verdict_unverified_probe_hint),
+                                    isWarning = false
+                                )
+                            }
+                        } else {
+                            item(key = "no_tracks") {
+                                VerdictDialogInfoItem(
+                                    text = stringResource(R.string.verdict_no_tracks),
+                                    isWarning = false
+                                )
+                            }
+                        }
 
-                if (showFeedbackChoices) {
-                    Text(
-                        text = stringResource(R.string.verdict_wrong_prompt),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = NuvioTheme.colors.TextPrimary
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
-                        VerdictDialogActionButton(
-                            label = stringResource(R.string.verdict_wrong_not_latino),
-                            onClick = { onReportWrong("NOT_LATINO") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        VerdictDialogActionButton(
-                            label = stringResource(R.string.verdict_wrong_is_latino),
-                            onClick = { onReportWrong("IS_LATINO") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        VerdictDialogActionButton(
-                            label = stringResource(R.string.verdict_wrong_is_castellano),
-                            onClick = { onReportWrong("IS_CASTELLANO") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        VerdictDialogActionButton(
-                            label = stringResource(R.string.verdict_btn_close),
-                            onClick = { showFeedbackChoices = false },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (cannotProbeMessage != null) {
+                            item(key = "cannot_probe_reason") {
+                                VerdictDialogInfoItem(text = cannotProbeMessage, isWarning = true)
+                            }
+                        }
                     }
-                } else {
+
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        val probeButtonLabel = when {
+                            isReprobing -> stringResource(R.string.verdict_btn_reprobing)
+                            explanation.level == VerdictLevel.BY_NAME || explanation.level == VerdictLevel.NONE ->
+                                stringResource(R.string.verdict_btn_verify_now)
+                            else -> stringResource(R.string.verdict_btn_reprobe)
+                        }
+                        val probeEnabled = explanation.canProbe && !isReprobing
                         VerdictDialogActionButton(
-                            label = if (isReprobing) {
-                                stringResource(R.string.verdict_btn_reprobing)
-                            } else {
-                                stringResource(R.string.verdict_btn_reprobe)
-                            },
-                            onClick = { if (!isReprobing) onReprobe() },
+                            label = probeButtonLabel,
+                            enabled = probeEnabled,
+                            onClick = { if (probeEnabled) onReprobe() },
                             modifier = Modifier
                                 .weight(1f)
-                                .focusRequester(focusRequester)
+                                .then(
+                                    if (explanation.canProbe) Modifier.focusRequester(primaryButtonFocusRequester)
+                                    else Modifier
+                                )
                         )
-                        VerdictDialogActionButton(
-                            label = stringResource(R.string.verdict_btn_wrong),
-                            onClick = { showFeedbackChoices = true },
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (showDiagnosticFeedback) {
+                            VerdictDialogActionButton(
+                                label = stringResource(R.string.verdict_btn_wrong_diagnostics),
+                                onClick = { showFeedbackChoices = true },
+                                modifier = Modifier.weight(1.25f)
+                            )
+                        }
                         VerdictDialogActionButton(
                             label = stringResource(R.string.verdict_btn_close),
                             onClick = onDismiss,
-                            modifier = Modifier.weight(0.8f)
+                            modifier = Modifier
+                                .weight(0.75f)
+                                .then(
+                                    if (!explanation.canProbe) Modifier.focusRequester(primaryButtonFocusRequester)
+                                    else Modifier
+                                )
                         )
                     }
                 }
@@ -2096,17 +2196,63 @@ internal fun VerdictExplanationDialog(
 }
 
 @Composable
-private fun VerdictDialogActionButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun VerdictDialogInfoItem(
+    text: String,
+    isWarning: Boolean
 ) {
     var focused by remember { mutableStateOf(false) }
     Card(
-        onClick = onClick,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        onClick = {},
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused },
         colors = CardDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundElevated,
+            containerColor = if (isWarning) {
+                NuvioTheme.colors.BackgroundElevated.copy(alpha = 0.85f)
+            } else {
+                NuvioTheme.colors.BackgroundElevated.copy(alpha = 0.5f)
+            },
+            focusedContainerColor = NuvioTheme.colors.BackgroundElevated
+        ),
+        border = CardDefaults.border(
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
+                shape = RoundedCornerShape(NuvioTheme.radii.md)
+            )
+        ),
+        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
+        scale = CardDefaults.scale(focusedScale = 1.0f)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (focused || !isWarning) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.Secondary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun VerdictDialogActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier
+            .focusProperties { canFocus = enabled }
+            .onFocusChanged { focused = it.isFocused },
+        colors = CardDefaults.colors(
+            containerColor = if (enabled) {
+                NuvioTheme.colors.BackgroundElevated
+            } else {
+                NuvioTheme.colors.BackgroundElevated.copy(alpha = 0.45f)
+            },
             focusedContainerColor = NuvioTheme.colors.Secondary
         ),
         border = CardDefaults.border(
@@ -2116,17 +2262,21 @@ private fun VerdictDialogActionButton(
             )
         ),
         shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
-        scale = CardDefaults.scale(focusedScale = 1.03f)
+        scale = CardDefaults.scale(focusedScale = if (enabled) 1.03f else 1.0f)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.titleSmall,
-            color = if (focused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+            color = when {
+                !enabled -> NuvioTheme.extendedColors.textSecondary.copy(alpha = 0.5f)
+                focused -> NuvioTheme.colors.OnSecondary
+                else -> NuvioTheme.colors.TextPrimary
+            },
             modifier = Modifier
-                .padding(horizontal = NuvioTheme.spacing.md, vertical = 12.dp)
+                .padding(horizontal = NuvioTheme.spacing.md, vertical = 10.dp)
                 .fillMaxWidth(),
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

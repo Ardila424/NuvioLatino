@@ -1967,9 +1967,16 @@
     <string name="verdict_provider_prefix">Proveedor: %1$s</string>
     <string name="verdict_no_tracks">Sin detalles de pistas embebidas.</string>
     <string name="verdict_btn_reprobe">Re-verificar</string>
+    <string name="verdict_btn_verify_now">Verificar ahora</string>
     <string name="verdict_btn_reprobing">Verificando…</string>
     <string name="verdict_btn_wrong">Este veredicto está mal</string>
+    <string name="verdict_btn_wrong_diagnostics">Reportar error de detección (diagnóstico)</string>
     <string name="verdict_btn_close">Cerrar</string>
+    <string name="verdict_unverified_probe_hint">Todavía no se ha leído el audio de este archivo. Solo se verifican automáticamente las fuentes REMUX en caché del debrid. Pulsa Verificar ahora para leerlo.</string>
+    <string name="verdict_probe_blocked_uncached_marker">Verificación desactivada: esta fuente está marcada como no cacheada en el debrid (p. ej. [TB⬇]) y leerla podría iniciar una descarga.</string>
+    <string name="verdict_probe_blocked_not_cached">Verificación desactivada: esta fuente del debrid no está confirmada en caché.</string>
+    <string name="verdict_ambiguous_spanish_notice">Hay %1$d pistas en español sin indicar región. Probablemente una sea Latina y otra Castellana, pero el archivo no dice cuál; el reproductor no cambiará la pista.</string>
+    <string name="verdict_group_stat">Grupo %1$s: %2$d de %3$d verificaciones con Latino</string>
     <string name="verdict_wrong_prompt">¿Qué audio tiene realmente este archivo?</string>
     <string name="verdict_wrong_not_latino">No es Latino</string>
     <string name="verdict_wrong_is_latino">Sí es Latino</string>

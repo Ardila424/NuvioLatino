@@ -31,7 +31,7 @@ data class StreamScreenUiState(
     val allStreams: List<Stream> = emptyList(),
     val selectedAddonFilter: String? = null, // null means "All"
     val selectedQuickFilter: StreamQuickFilter = StreamQuickFilter.ALL,
-    val selectedSortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+    val selectedSortMode: StreamSortMode = StreamSortMode.CALIDAD,
     val filteredStreams: List<Stream> = emptyList(),
     val availableAddons: List<String> = emptyList(),
     val sourceChips: List<SourceChipItem> = emptyList(),

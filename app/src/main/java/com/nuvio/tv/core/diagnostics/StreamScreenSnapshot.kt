@@ -171,7 +171,7 @@ object StreamScreenSnapshot {
         val season: Int? = null,
         val episode: Int? = null,
         val selectedQuickFilter: StreamQuickFilter = StreamQuickFilter.ALL,
-        val selectedSortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+        val selectedSortMode: StreamSortMode = StreamSortMode.CALIDAD,
         val selectedAddonFilter: String? = null,
         val latinAlternativeTitles: List<String> = emptyList(),
         val latinoEnabled: Boolean = true,

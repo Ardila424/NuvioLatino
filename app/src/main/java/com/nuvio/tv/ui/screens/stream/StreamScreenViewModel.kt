@@ -691,11 +691,15 @@ class StreamScreenViewModel @Inject constructor(
             } else {
                 null
             }
+            val stats = runCatching { releaseGroupStats.snapshot() }
+                .getOrDefault(releaseGroupStatsSnapshot)
+            releaseGroupStatsSnapshot = stats
             val explanation = VerdictExplainer.explain(
                 stream = stream,
                 cached = cached,
                 inherited = inherited,
-                latinTitles = latinAlternativeTitles
+                latinTitles = latinAlternativeTitles,
+                groupStats = stats
             )
             updateUiStateIfChanged {
                 it.copy(
@@ -719,6 +723,7 @@ class StreamScreenViewModel @Inject constructor(
 
     fun reprobe(stream: Stream) {
         if (!latinoFeaturesEnabled) return
+        if (!stream.isSafeToProbe()) return
         if (_uiState.value.verdictReprobeInProgress) return
         viewModelScope.launch {
             updateUiStateIfChanged { it.copy(verdictReprobeInProgress = true) }
@@ -752,11 +757,15 @@ class StreamScreenViewModel @Inject constructor(
                     } else {
                         null
                     }
+                    val stats = runCatching { releaseGroupStats.snapshot() }
+                        .getOrDefault(releaseGroupStatsSnapshot)
+                    releaseGroupStatsSnapshot = stats
                     val refreshed = VerdictExplainer.explain(
                         stream = _uiState.value.allStreams.firstOrNull { it.badgeMergeKey() == key } ?: stream,
                         cached = refreshedCached,
                         inherited = refreshedInherited,
-                        latinTitles = latinAlternativeTitles
+                        latinTitles = latinAlternativeTitles,
+                        groupStats = stats
                     )
                     updateUiStateIfChanged {
                         it.copy(
@@ -2185,7 +2194,7 @@ class StreamScreenViewModel @Inject constructor(
         allStreams: List<Stream>,
         addonFilter: String?,
         quickFilter: StreamQuickFilter,
-        sortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO
+        sortMode: StreamSortMode = StreamSortMode.CALIDAD
     ): List<Stream> = StreamListComputer.computeFilteredStreams(
         allStreams = allStreams,
         addonFilter = addonFilter,

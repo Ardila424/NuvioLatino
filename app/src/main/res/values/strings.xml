@@ -1994,9 +1994,16 @@
     <string name="verdict_provider_prefix">Provider: %1$s</string>
     <string name="verdict_no_tracks">No embedded track details available.</string>
     <string name="verdict_btn_reprobe">Re-verify</string>
+    <string name="verdict_btn_verify_now">Verify now</string>
     <string name="verdict_btn_reprobing">Verifying…</string>
     <string name="verdict_btn_wrong">This verdict is wrong</string>
+    <string name="verdict_btn_wrong_diagnostics">Report detection error (diagnostics)</string>
     <string name="verdict_btn_close">Close</string>
+    <string name="verdict_unverified_probe_hint">Audio for this file has not been read yet. Only cached debrid REMUX sources are checked automatically. Press Verify now to read it.</string>
+    <string name="verdict_probe_blocked_uncached_marker">Cannot verify automatically or manually: this source is marked uncached in debrid (e.g. [TB⬇]) and probing it could start a download.</string>
+    <string name="verdict_probe_blocked_not_cached">Cannot verify: this debrid source is not confirmed as cached.</string>
+    <string name="verdict_ambiguous_spanish_notice">There are %1$d Spanish tracks without a region tag. One is likely Latino and the other Castellano, but the file does not label which; the player will not switch tracks.</string>
+    <string name="verdict_group_stat">Group %1$s: %2$d of %3$d checks with Latino</string>
     <string name="verdict_wrong_prompt">What audio does this release actually have?</string>
     <string name="verdict_wrong_not_latino">Not Latino</string>
     <string name="verdict_wrong_is_latino">Yes, it is Latino</string>

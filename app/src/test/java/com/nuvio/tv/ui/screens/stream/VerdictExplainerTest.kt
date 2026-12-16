@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.streams.ProbeAudioTrack
 import com.nuvio.tv.core.streams.ProbeProvenance
 import com.nuvio.tv.core.streams.Reason
@@ -8,6 +9,7 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamBehaviorHints
 import com.nuvio.tv.domain.model.StreamClientResolve
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -88,7 +90,54 @@ class VerdictExplainerTest {
         assertTrue(explanation.trackLines.isEmpty())
     }
 
-    private fun baseStream(name: String, service: String?) = Stream(
+    @Test
+    fun `two generic spanish tracks report ambiguous notice with null picker`() {
+        val stream = baseStream(name = "Movie.2024.REMUX-BTM", service = "torbox")
+        val probed = StreamAudioProbeResult.Success(
+            hasLatino = false,
+            hasCastellano = true,
+            detectedLanguages = listOf("en", "spa", "spa"),
+            tracks = listOf(
+                ProbeAudioTrack("eng", "en", "English", "A_TRUEHD", channels = 8, trackNumber = 1),
+                ProbeAudioTrack("spa", "es", "Español", "A_AC3", channels = 6, trackNumber = 2),
+                ProbeAudioTrack("spa", "es", "Español", "A_AC3", channels = 6, trackNumber = 3)
+            ),
+            provenance = ProbeProvenance.MKV_EBML
+        )
+
+        val explanation = VerdictExplainer.explain(stream, cached = probed)
+
+        assertNull(explanation.latinoPick)
+        assertEquals(2, explanation.ambiguousSpanishTrackCount)
+    }
+
+    @Test
+    fun `probe eligibility blocks uncached debrid markers and uncached debrid resolve`() {
+        val uncachedMarker = baseStream(name = "[TB⬇] Movie.2024.REMUX-BTM", service = "torbox")
+        val uncachedDebrid = baseStream(name = "Movie.2024.REMUX-BTM", service = "torbox", isCached = false)
+
+        val exp1 = VerdictExplainer.explain(uncachedMarker, cached = null)
+        val exp2 = VerdictExplainer.explain(uncachedDebrid, cached = null)
+
+        assertFalse(exp1.canProbe)
+        assertEquals(CannotProbeReason.UNCACHED_MARKER, exp1.cannotProbeReason)
+        assertFalse(exp2.canProbe)
+        assertEquals(CannotProbeReason.NOT_CACHED_DEBRID, exp2.cannotProbeReason)
+    }
+
+    @Test
+    fun `group stats are surfaced only when samples exist`() {
+        val stream = baseStream(name = "Movie.2024.2160p.REMUX-BTM", service = "torbox")
+        val stats = mapOf("btm" to ReleaseGroupLatinoStats.GroupStat(latino = 9, noLatino = 1))
+
+        val withStats = VerdictExplainer.explain(stream, cached = null, groupStats = stats)
+        val withoutStats = VerdictExplainer.explain(stream, cached = null, groupStats = emptyMap())
+
+        assertEquals(GroupStatSummary(group = "BTM", latinoCount = 9, totalCount = 10), withStats.groupStat)
+        assertNull(withoutStats.groupStat)
+    }
+
+    private fun baseStream(name: String, service: String?, isCached: Boolean = true) = Stream(
         name = name,
         title = null,
         description = null,
@@ -123,7 +172,7 @@ class VerdictExplainerTest {
                 service = it,
                 serviceIndex = null,
                 serviceExtension = null,
-                isCached = true
+                isCached = isCached
             )
         }
     )

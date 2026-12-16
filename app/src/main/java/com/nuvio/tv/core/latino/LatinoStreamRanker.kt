@@ -33,6 +33,27 @@ internal object LatinoStreamRanker {
         val sizeBytes: Long
     )
 
+    data class QualitySortKey(
+        val isRemux: Boolean,
+        val isImax: Boolean,
+        val sourceQuality: Int,
+        val resolution: Int,
+        val hdr: Int,
+        val sizeBytes: Long
+    ) : Comparable<QualitySortKey> {
+        override fun compareTo(other: QualitySortKey): Int {
+            if (isRemux != other.isRemux) return if (isRemux) 1 else -1
+            if (isImax != other.isImax) return if (isImax) 1 else -1
+            if (sourceQuality != other.sourceQuality) return sourceQuality.compareTo(other.sourceQuality)
+            if (resolution != other.resolution) return resolution.compareTo(other.resolution)
+            if (hdr != other.hdr) return hdr.compareTo(other.hdr)
+            return sizeBytes.compareTo(other.sizeBytes)
+        }
+    }
+
+    private val IMAX_REGEX = Regex("""(?i)(^|[^a-z0-9])imax([^a-z0-9]|$)""")
+    private val DV_REGEX = Regex("""(?i)(^|[^a-z0-9])dv([^a-z0-9]|$)""")
+
     fun isVerifiedLatino(stream: Stream): Boolean =
         !isVerifiedNoLatino(stream) &&
             stream.badges.any { it.name.contains("LATINO (Verificado)") }
@@ -108,7 +129,7 @@ internal object LatinoStreamRanker {
         val text = contentText(stream)
         val quality = qualityScore(stream, text)
         val resolution = resolutionScore(stream, text)
-        val hdr = hdrScore(text)
+        val hdr = hdrScore(stream, text)
         val size = StreamTextSizeParser.effectiveSizeBytes(stream) ?: 0L
         val sizeTieBreak = (size / 1_000_000_000L).coerceAtMost(50L).toInt()
 
@@ -125,17 +146,40 @@ internal object LatinoStreamRanker {
         )
     }
 
+    fun isImax(stream: Stream): Boolean = listOfNotNull(
+        stream.name,
+        stream.title,
+        stream.description,
+        stream.behaviorHints?.filename,
+        stream.clientResolve?.filename,
+        stream.clientResolve?.torrentName
+    ).any { IMAX_REGEX.containsMatchIn(it) }
+
+    fun qualitySortKey(stream: Stream): QualitySortKey {
+        val text = contentText(stream)
+        return QualitySortKey(
+            isRemux = NativeStreamBadgeDetector.isRemux(stream),
+            isImax = isImax(stream),
+            sourceQuality = sourceQualityScore(text),
+            resolution = resolutionScore(stream, text),
+            hdr = hdrScore(stream, text),
+            sizeBytes = StreamTextSizeParser.effectiveSizeBytes(stream) ?: 0L
+        )
+    }
+
     fun qualityScore(stream: Stream): Int = qualityScore(stream, contentText(stream))
 
     private fun qualityScore(stream: Stream, text: String): Int {
         if (NativeStreamBadgeDetector.isRemux(stream)) return 60
-        return when {
-            text.contains("bluray") || text.contains("blu-ray") || text.contains("bdrip") -> 50
-            text.contains("web-dl") || text.contains("webdl") || text.contains("web dl") -> 40
-            text.contains("webrip") || text.contains("web-rip") -> 30
-            text.contains("hdrip") || text.contains("brrip") || text.contains("dvdrip") -> 20
-            else -> 10
-        }
+        return sourceQualityScore(text)
+    }
+
+    private fun sourceQualityScore(text: String): Int = when {
+        text.contains("bluray") || text.contains("blu-ray") || text.contains("bdrip") -> 50
+        text.contains("web-dl") || text.contains("webdl") || text.contains("web dl") -> 40
+        text.contains("webrip") || text.contains("web-rip") -> 30
+        text.contains("hdrip") || text.contains("brrip") || text.contains("dvdrip") -> 20
+        else -> 10
     }
 
     fun resolutionScore(stream: Stream): Int = resolutionScore(stream, contentText(stream))
@@ -149,19 +193,35 @@ internal object LatinoStreamRanker {
         }
     }
 
-    fun hdrScore(stream: Stream): Int = hdrScore(contentText(stream))
+    fun hdrScore(stream: Stream): Int = hdrScore(stream, contentText(stream))
 
-    private fun hdrScore(text: String): Int = when {
-        text.contains("dolby vision") || text.contains("dovi") || text.contains(" dv ") -> 10
-        text.contains("hdr10+") -> 9
-        text.contains("hdr") -> 8
-        else -> 0
+    private fun hdrScore(stream: Stream, text: String): Int {
+        val parsedHdr = stream.clientResolve?.stream?.raw?.parsed?.hdr.orEmpty()
+        val hasDv = text.contains("dolby vision") ||
+            text.contains("dovi") ||
+            DV_REGEX.containsMatchIn(text) ||
+            parsedHdr.any { it.equals("dv", ignoreCase = true) || it.contains("dolby vision", ignoreCase = true) }
+        if (hasDv) return 10
+
+        val hasHdr10Plus = text.contains("hdr10+") ||
+            text.contains("hdr10plus") ||
+            parsedHdr.any { it.contains("hdr10+", ignoreCase = true) }
+        if (hasHdr10Plus) return 9
+
+        val hasHdr = text.contains("hdr") ||
+            parsedHdr.any { it.contains("hdr", ignoreCase = true) }
+        if (hasHdr) return 8
+        return 0
     }
 
     private fun contentText(stream: Stream): String = buildString {
         append(stream.name.orEmpty()).append(' ')
         append(stream.title.orEmpty()).append(' ')
         append(stream.description.orEmpty()).append(' ')
-        append(stream.quality.orEmpty())
+        append(stream.quality.orEmpty()).append(' ')
+        append(stream.behaviorHints?.filename.orEmpty()).append(' ')
+        append(stream.clientResolve?.filename.orEmpty()).append(' ')
+        append(stream.clientResolve?.torrentName.orEmpty()).append(' ')
+        append(stream.clientResolve?.stream?.raw?.parsed?.quality.orEmpty())
     }.lowercase()
 }

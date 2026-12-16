@@ -72,7 +72,7 @@ internal object StreamListComputer {
         allStreams: List<Stream>,
         addonFilter: String?,
         quickFilter: StreamQuickFilter,
-        sortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+        sortMode: StreamSortMode = StreamSortMode.CALIDAD,
         latinAlternativeTitles: List<String> = emptyList(),
         preferredReleaseGroup: String? = null,
         preferredInfoHash: String? = null
@@ -86,9 +86,15 @@ internal object StreamListComputer {
 
         if (filtered.size <= 1) return filtered
 
-        val attrMap = HashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
+        val qualityKeyMap = HashMap<Stream, LatinoStreamRanker.QualitySortKey>(filtered.size)
         for (stream in filtered) {
-            attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)
+            qualityKeyMap[stream] = LatinoStreamRanker.qualitySortKey(stream)
+        }
+        val attrMap = HashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
+        if (sortMode == StreamSortMode.MEJOR_CON_LATINO) {
+            for (stream in filtered) {
+                attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)
+            }
         }
 
         val hasSameSourcePreference = !preferredReleaseGroup.isNullOrBlank() || !preferredInfoHash.isNullOrBlank()
@@ -97,28 +103,32 @@ internal object StreamListComputer {
                 compareByDescending<Stream> {
                     (attrMap[it]?.latinoScore ?: 0) / 1_000
                 }.thenByDescending {
-                    attrMap[it]?.qualityScore ?: 0
+                    qualityKeyMap[it]
                 }.thenByDescending {
                     if (isSameEpisodeSource(it, preferredReleaseGroup, preferredInfoHash)) 1 else 0
-                }.thenByDescending {
-                    attrMap[it]?.latinoScore ?: 0
-                }.thenByDescending {
-                    attrMap[it]?.sizeBytes ?: 0L
                 }
             } else {
                 compareByDescending<Stream> {
-                    attrMap[it]?.latinoScore ?: 0
-                }.thenByDescending { attrMap[it]?.qualityScore ?: 0 }
-                    .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+                    (attrMap[it]?.latinoScore ?: 0) / 1_000
+                }.thenByDescending {
+                    qualityKeyMap[it]
+                }
             }
 
-            StreamSortMode.CALIDAD -> compareByDescending<Stream> {
-                attrMap[it]?.qualityScore ?: 0
-            }.thenByDescending { attrMap[it]?.hdrScore ?: 0 }
-                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+            StreamSortMode.CALIDAD -> if (hasSameSourcePreference) {
+                compareByDescending<Stream> {
+                    qualityKeyMap[it]
+                }.thenByDescending {
+                    if (isSameEpisodeSource(it, preferredReleaseGroup, preferredInfoHash)) 1 else 0
+                }
+            } else {
+                compareByDescending<Stream> {
+                    qualityKeyMap[it]
+                }
+            }
 
             StreamSortMode.TAMANO -> compareByDescending<Stream> {
-                attrMap[it]?.sizeBytes ?: 0L
+                qualityKeyMap[it]?.sizeBytes ?: 0L
             }
         }
 

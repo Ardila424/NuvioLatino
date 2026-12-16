@@ -157,6 +157,22 @@ class LatinoStreamRankerTest {
         )
     }
 
+    @Test
+    fun `qualitySortKey orders remux, imax, source quality, resolution, hdr, and size lexicographically`() {
+        val remux1080 = stream(name = "Movie 1080p REMUX BluRay")
+        val webDl4kDv = stream(name = "Movie 2160p WEB-DL DV")
+        val remuxImax = stream(name = "Movie 2160p IMAX BluRay REMUX")
+        val remuxPlain = stream(name = "Movie 2160p BluRay REMUX DV", description = "90 GB")
+        val hdrDv = stream(name = "Movie 2160p WEB-DL DV")
+        val hdr10Plus = stream(name = "Movie 2160p WEB-DL HDR10+")
+        val hdr = stream(name = "Movie 2160p WEB-DL HDR")
+
+        assertTrue(LatinoStreamRanker.qualitySortKey(remux1080) > LatinoStreamRanker.qualitySortKey(webDl4kDv))
+        assertTrue(LatinoStreamRanker.qualitySortKey(remuxImax) > LatinoStreamRanker.qualitySortKey(remuxPlain))
+        assertTrue(LatinoStreamRanker.qualitySortKey(hdrDv) > LatinoStreamRanker.qualitySortKey(hdr10Plus))
+        assertTrue(LatinoStreamRanker.qualitySortKey(hdr10Plus) > LatinoStreamRanker.qualitySortKey(hdr))
+    }
+
     private fun stream(
         name: String = "Movie 1080p",
         quality: String? = null,
