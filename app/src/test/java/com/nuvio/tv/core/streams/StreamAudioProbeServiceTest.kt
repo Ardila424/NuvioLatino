@@ -2,6 +2,7 @@ package com.nuvio.tv.core.streams
 
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
 import com.nuvio.tv.core.debrid.DirectDebridResolver
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamClientResolve
 import io.mockk.coEvery
@@ -11,8 +12,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -511,6 +514,188 @@ class StreamAudioProbeServiceTest {
             assertTrue(inherited != null && inherited.hasLatino)
             assertEquals(1, server.requestCount)
         }
+    }
+
+    @Test
+    fun `follows MKV SeekHead past 256KB with single extra CDN read and no extra debrid resolve`() = runBlocking {
+        val tracksBody = buildMkvTracksElement()
+        val tracksFileOffset = 270_000L
+        val headPayload = buildMkvSeekHeadHeader(tracksFileOffset)
+        val paddedHead = headPayload + ByteArray(262_144 - headPayload.size)
+
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val range = request.getHeader("Range").orEmpty()
+                    return if (range == "bytes=0-262143") {
+                        MockResponse().setResponseCode(206).setBody(Buffer().write(paddedHead))
+                    } else if (range.startsWith("bytes=$tracksFileOffset-")) {
+                        MockResponse().setResponseCode(206).setBody(Buffer().write(tracksBody))
+                    } else {
+                        MockResponse().setResponseCode(416)
+                    }
+                }
+            }
+
+            val resolver = mockk<DirectDebridResolver>(relaxed = true)
+            coEvery { resolver.shouldResolveToPlayableStream(any()) } returns true
+            coEvery { resolver.activeProviderIdFor(any()) } returns "torbox"
+            coEvery { resolver.cachedPlayableStream(any(), any(), any()) } returns null
+            coEvery { resolver.resolve(any(), any(), any()) } returns
+                DirectDebridResolveResult.Success(
+                    url = server.url("/movie.mkv").toString(),
+                    filename = "movie.mkv",
+                    videoSize = null
+                )
+
+            val service = StreamAudioProbeService(
+                directDebridResolver = resolver,
+                okHttpClient = OkHttpClient(),
+                audioProbeCache = FakeAudioProbeCache()
+            )
+            val debridStream = httpStream("https://addon.example/placeholder").copy(
+                url = null,
+                infoHash = "seekheadhash1",
+                clientResolve = StreamClientResolve(
+                    type = "debrid",
+                    infoHash = "seekheadhash1",
+                    fileIdx = 0,
+                    magnetUri = null,
+                    sources = null,
+                    torrentName = null,
+                    filename = null,
+                    mediaType = null,
+                    mediaId = null,
+                    mediaOnlyId = null,
+                    title = null,
+                    season = null,
+                    episode = null,
+                    service = "torbox",
+                    serviceIndex = null,
+                    serviceExtension = null,
+                    isCached = true
+                )
+            )
+
+            val result = service.probeStreamAudio(debridStream)
+            assertTrue("Expected Success, got $result", result is StreamAudioProbeResult.Success)
+            assertTrue((result as StreamAudioProbeResult.Success).hasLatino)
+            assertEquals(2, server.requestCount)
+            coVerify(exactly = 1) { resolver.resolve(any(), any(), any()) }
+        }
+    }
+
+    @Test
+    fun `html response returns Inconclusive with not_media reason and content-type plus hex`() = runBlocking {
+        NuvioEvents.resetForTest()
+        NuvioEvents.debugBuildProvider = { false }
+        NuvioEvents.settingEnabled = true
+        NuvioEvents.logSink = {}
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<html><body>Downloading torrent...</body></html>")
+                )
+
+                val result = newService().probeStreamAudio(httpStream(server.url("/downloading").toString()))
+                assertEquals(StreamAudioProbeResult.Inconclusive, result)
+
+                val verdict = NuvioEvents.snapshot().last { it.contains("\"ev\":\"probe_verdict\"") }
+                assertTrue(verdict.contains("\"reason\":\"not_media\""))
+                assertTrue(verdict.contains("text/html"))
+                assertTrue(verdict.contains("3c68746d"))
+            }
+        } finally {
+            NuvioEvents.resetForTest()
+        }
+    }
+
+    @Test
+    fun `http 404 returns Inconclusive with http_404 reason`() = runBlocking {
+        NuvioEvents.resetForTest()
+        NuvioEvents.debugBuildProvider = { false }
+        NuvioEvents.settingEnabled = true
+        NuvioEvents.logSink = {}
+        try {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(404).setBody("Not found"))
+
+                val result = newService().probeStreamAudio(httpStream(server.url("/missing.mkv").toString()))
+                assertEquals(StreamAudioProbeResult.Inconclusive, result)
+
+                val verdict = NuvioEvents.snapshot().last { it.contains("\"ev\":\"probe_verdict\"") }
+                assertTrue(verdict.contains("\"reason\":\"http_404\""))
+            }
+        } finally {
+            NuvioEvents.resetForTest()
+        }
+    }
+
+    @Test
+    fun `absurd SeekHead offset beyond 2GB is rejected without extra request`() = runBlocking {
+        NuvioEvents.resetForTest()
+        NuvioEvents.debugBuildProvider = { false }
+        NuvioEvents.settingEnabled = true
+        NuvioEvents.logSink = {}
+        try {
+            val headPayload = buildMkvSeekHeadHeader(3_000_000_000L)
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(206)
+                        .setBody(Buffer().write(headPayload))
+                )
+
+                val result = newService().probeStreamAudio(httpStream(server.url("/badseek.mkv").toString()))
+                assertEquals(StreamAudioProbeResult.Inconclusive, result)
+                assertEquals(1, server.requestCount)
+
+                val verdict = NuvioEvents.snapshot().last { it.contains("\"ev\":\"probe_verdict\"") }
+                assertTrue(verdict.contains("\"reason\":\"mkv_no_tracks_in_header\""))
+            }
+        } finally {
+            NuvioEvents.resetForTest()
+        }
+    }
+
+    private fun buildMkvSeekHeadHeader(tracksAbsoluteOffset: Long): ByteArray {
+        val segmentDataStart = 4L + 4L + 8L // ebmlHeader(4 bytes) + SegmentID(4) + 8-byte VINT size
+        val relativeSeekPos = tracksAbsoluteOffset - segmentDataStart
+        check(relativeSeekPos >= 0L)
+
+        val seekPosBytes = byteArrayOf(
+            ((relativeSeekPos ushr 24) and 0xFF).toByte(),
+            ((relativeSeekPos ushr 16) and 0xFF).toByte(),
+            ((relativeSeekPos ushr 8) and 0xFF).toByte(),
+            (relativeSeekPos and 0xFF).toByte()
+        )
+        val seekEntryContent = ByteArrayOutputStream().apply {
+            // SeekID = 0x53AB (len 4): 0x16 0x54 0xAE 0x6B (Tracks)
+            write(byteArrayOf(0x53, 0xAB.toByte(), 0x84.toByte(), 0x16, 0x54, 0xAE.toByte(), 0x6B))
+            // SeekPosition = 0x53AC (len 4)
+            write(byteArrayOf(0x53, 0xAC.toByte(), 0x84.toByte()))
+            write(seekPosBytes)
+        }.toByteArray()
+        val seekEntry = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0x4D, 0xBB.toByte()))
+            write(0x80 or seekEntryContent.size)
+            write(seekEntryContent)
+        }.toByteArray()
+        val seekHead = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0x11, 0x4D, 0x9B.toByte(), 0x74))
+            write(0x80 or seekEntry.size)
+            write(seekEntry)
+        }.toByteArray()
+
+        return ByteArrayOutputStream().apply {
+            write(ebmlHeader)
+            write(byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67))
+            write(byteArrayOf(0x01, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))
+            write(seekHead)
+        }.toByteArray()
     }
 
     private fun mp4WithAudio(language: String, codec: String): ByteArray {

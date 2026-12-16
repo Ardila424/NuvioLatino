@@ -219,11 +219,13 @@ class StreamAudioProbeService @Inject constructor(
         }
         val playableUrl = (resolution as? UrlResolution.Resolved)?.url
         if (playableUrl.isNullOrBlank()) {
+            Log.d(TAG, "Probe inconclusive ($eventKey): reason=no_playable_url")
             emitProbeVerdict(
-                eventKey,
-                StreamAudioProbeResult.Inconclusive,
+                eventKey = eventKey,
+                result = StreamAudioProbeResult.Inconclusive,
                 elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
-                fromCache = false
+                fromCache = false,
+                reason = "no_playable_url"
             )
             return StreamAudioProbeResult.Inconclusive
         }
@@ -251,10 +253,26 @@ class StreamAudioProbeService @Inject constructor(
             )
         }
 
-        val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-            probeUrl(playableUrl, cooldownKey)
-        } ?: StreamAudioProbeResult.Inconclusive
-        Log.d(TAG, "Probe result for ${stream.addonName}: ${result::class.simpleName}")
+        val timeoutMs = if (origin == EXPLAIN_ORIGIN) EXPLAIN_PROBE_TIMEOUT_MS else PROBE_TIMEOUT_MS
+        val timedOut = ProbeOutcome(
+            result = StreamAudioProbeResult.Inconclusive,
+            reason = "timeout",
+            detail = "ms=$timeoutMs"
+        )
+        val outcome = withTimeoutOrNull(timeoutMs) {
+            probeUrl(playableUrl, cooldownKey, timeoutMs)
+        } ?: timedOut
+
+        val result = outcome.result
+        if (result is StreamAudioProbeResult.Inconclusive) {
+            Log.d(
+                TAG,
+                "Probe inconclusive ($eventKey): reason=${outcome.reason ?: "unknown"}" +
+                    outcome.detail?.let { " ($it)" }.orEmpty()
+            )
+        } else {
+            Log.d(TAG, "Probe result for ${stream.addonName}: ${result::class.simpleName}")
+        }
 
         val finalOutcome = if (result !is StreamAudioProbeResult.RateLimited) {
             // A forced re-check that times out must not erase an earlier real verdict.
@@ -269,11 +287,15 @@ class StreamAudioProbeService @Inject constructor(
         } else {
             result
         }
+        val verdictReason = if (finalOutcome is StreamAudioProbeResult.Inconclusive) outcome.reason else null
+        val verdictDetail = if (finalOutcome is StreamAudioProbeResult.Inconclusive) outcome.detail else null
         emitProbeVerdict(
-            eventKey,
-            finalOutcome,
+            eventKey = eventKey,
+            result = finalOutcome,
             elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
-            fromCache = false
+            fromCache = false,
+            reason = verdictReason,
+            detail = verdictDetail
         )
         return finalOutcome
     }
@@ -293,7 +315,9 @@ class StreamAudioProbeService @Inject constructor(
         eventKey: String,
         result: StreamAudioProbeResult,
         elapsedMs: Long,
-        fromCache: Boolean
+        fromCache: Boolean,
+        reason: String? = null,
+        detail: String? = null
     ) {
         val resultName = when (result) {
             is StreamAudioProbeResult.Success -> when {
@@ -312,6 +336,8 @@ class StreamAudioProbeService @Inject constructor(
             "provenance" to success?.provenance?.name,
             "tracks" to success?.tracks?.size,
             "latinoTrack" to success?.latinoPick()?.let { it.trackNumber ?: it.ordinal },
+            "reason" to reason,
+            "detail" to detail,
             "ms" to elapsedMs,
             "fromCache" to fromCache
         )
@@ -391,10 +417,33 @@ class StreamAudioProbeService @Inject constructor(
         )
     }
 
-    private fun probeUrl(url: String, cooldownKey: String): StreamAudioProbeResult {
-        val head = fetchBytes(url, "bytes=0-${HEADER_RANGE_BYTES - 1}", cooldownKey)
-        head.rateLimited?.let { return it }
-        val headerBytes = head.bytes ?: return StreamAudioProbeResult.Inconclusive
+    private data class ProbeOutcome(
+        val result: StreamAudioProbeResult,
+        val reason: String? = null,
+        val detail: String? = null
+    )
+
+    private fun probeUrl(url: String, cooldownKey: String, timeoutMs: Long = PROBE_TIMEOUT_MS): ProbeOutcome {
+        val head = fetchBytes(
+            url = url,
+            range = "bytes=0-${HEADER_RANGE_BYTES - 1}",
+            cooldownKey = cooldownKey,
+            timeoutMs = timeoutMs,
+            maxBytes = HEADER_RANGE_BYTES
+        )
+        head.rateLimited?.let { return ProbeOutcome(it) }
+        val headerBytes = head.bytes ?: return ProbeOutcome(
+            result = StreamAudioProbeResult.Inconclusive,
+            reason = head.failureReason ?: "fetch_error",
+            detail = head.failureDetail
+        )
+        if (headerBytes.isEmpty()) {
+            return ProbeOutcome(
+                result = StreamAudioProbeResult.Inconclusive,
+                reason = "not_media",
+                detail = "ct=${head.contentType ?: "unknown"} hex=empty"
+            )
+        }
 
         // 1. HLS master playlist (plain text)
         val headText = String(
@@ -404,37 +453,192 @@ class StreamAudioProbeService @Inject constructor(
             Charsets.UTF_8
         )
         if (HlsPlaylistAudioParser.isPlaylist(headText)) {
-            val tracks = HlsPlaylistAudioParser.parse(String(headerBytes, Charsets.UTF_8))
-            return if (tracks.isNotEmpty()) {
-                evaluateAudioTracks(tracks, ProbeProvenance.HLS_PLAYLIST)
+            val tracks = runCatching {
+                HlsPlaylistAudioParser.parse(String(headerBytes, Charsets.UTF_8))
+            }.getOrElse {
+                return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+            }
+            if (tracks.isEmpty()) {
+                return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "hls_no_audio")
+            }
+            val evaluated = evaluateAudioTracks(tracks, ProbeProvenance.HLS_PLAYLIST)
+            return if (evaluated is StreamAudioProbeResult.Inconclusive) {
+                ProbeOutcome(evaluated, reason = "hls_no_audio")
             } else {
-                StreamAudioProbeResult.Inconclusive
+                ProbeOutcome(evaluated)
             }
         }
 
         // 2. Matroska / WebM (EBML)
         if (isEbmlHeader(headerBytes)) {
-            val tracks = parseMkvAudioTracks(headerBytes)
+            var tracks = runCatching { parseMkvAudioTracks(headerBytes) }.getOrElse {
+                return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+            }
+            if (tracks.isEmpty()) {
+                val tracksOffset = runCatching { findSeekHeadTracksOffset(headerBytes) }.getOrElse {
+                    return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+                }
+                if (tracksOffset != null && tracksOffset in 1L..MAX_SEEKHEAD_OFFSET_BYTES) {
+                    val seekFetch = fetchBytes(
+                        url = url,
+                        range = "bytes=$tracksOffset-${tracksOffset + SEEKHEAD_RANGE_BYTES - 1}",
+                        cooldownKey = cooldownKey,
+                        timeoutMs = timeoutMs,
+                        maxBytes = SEEKHEAD_RANGE_BYTES
+                    )
+                    seekFetch.rateLimited?.let { return ProbeOutcome(it) }
+                    val seekBytes = seekFetch.bytes ?: return ProbeOutcome(
+                        result = StreamAudioProbeResult.Inconclusive,
+                        reason = seekFetch.failureReason ?: "mkv_no_tracks_in_header",
+                        detail = seekFetch.failureDetail
+                    )
+                    tracks = runCatching { parseMkvAudioTracks(seekBytes) }.getOrElse {
+                        return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+                    }
+                }
+            }
             if (tracks.isNotEmpty()) {
                 Log.d(TAG, "Parsed ${tracks.size} audio tracks from MKV header")
-                return evaluateAudioTracks(tracks, ProbeProvenance.MKV_EBML)
+                val evaluated = evaluateAudioTracks(tracks, ProbeProvenance.MKV_EBML)
+                return if (evaluated is StreamAudioProbeResult.Inconclusive) {
+                    ProbeOutcome(evaluated, reason = "mkv_no_tracks_in_header")
+                } else {
+                    ProbeOutcome(evaluated)
+                }
             }
+            return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "mkv_no_tracks_in_header")
         }
 
         // 3. MP4 / MOV: moov is either in the head (faststart) or at the tail.
         if (isMp4Header(headerBytes)) {
-            var tracks = Mp4MoovAudioParser.parse(headerBytes)
+            var tracks = runCatching { Mp4MoovAudioParser.parse(headerBytes) }.getOrElse {
+                return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+            }
             if (tracks.isEmpty() && headerBytes.size.toLong() >= HEADER_RANGE_BYTES) {
-                val tail = fetchBytes(url, "bytes=-$HEADER_RANGE_BYTES", cooldownKey)
-                tail.rateLimited?.let { return it }
-                tail.bytes?.let { tracks = Mp4MoovAudioParser.parse(it) }
+                val tail = fetchBytes(
+                    url = url,
+                    range = "bytes=-$HEADER_RANGE_BYTES",
+                    cooldownKey = cooldownKey,
+                    timeoutMs = timeoutMs,
+                    maxBytes = HEADER_RANGE_BYTES
+                )
+                tail.rateLimited?.let { return ProbeOutcome(it) }
+                val tailBytes = tail.bytes ?: return ProbeOutcome(
+                    result = StreamAudioProbeResult.Inconclusive,
+                    reason = tail.failureReason ?: "mp4_no_moov",
+                    detail = tail.failureDetail
+                )
+                tracks = runCatching { Mp4MoovAudioParser.parse(tailBytes) }.getOrElse {
+                    return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "parse_error")
+                }
             }
             if (tracks.isNotEmpty()) {
-                return evaluateAudioTracks(tracks, ProbeProvenance.MP4_MOOV)
+                val evaluated = evaluateAudioTracks(tracks, ProbeProvenance.MP4_MOOV)
+                return if (evaluated is StreamAudioProbeResult.Inconclusive) {
+                    ProbeOutcome(evaluated, reason = "mp4_no_moov")
+                } else {
+                    ProbeOutcome(evaluated)
+                }
             }
+            return ProbeOutcome(StreamAudioProbeResult.Inconclusive, reason = "mp4_no_moov")
         }
 
-        return StreamAudioProbeResult.Inconclusive
+        return ProbeOutcome(
+            result = StreamAudioProbeResult.Inconclusive,
+            reason = "not_media",
+            detail = "ct=${head.contentType ?: "unknown"} hex=${firstBytesHex(headerBytes, 4)}"
+        )
+    }
+
+    private fun firstBytesHex(bytes: ByteArray, limit: Int): String =
+        bytes.take(limit).joinToString("") { "%02x".format(it) }
+
+    internal fun findSeekHeadTracksOffset(buffer: ByteArray): Long? {
+        val segmentDataStart = findSegmentDataStart(buffer) ?: return null
+        val seekHeadId = byteArrayOf(0x11, 0x4D, 0x9B.toByte(), 0x74)
+        var searchFrom = segmentDataStart.toInt()
+        while (searchFrom < buffer.size - 6) {
+            val found = indexOf(buffer, seekHeadId, searchFrom)
+            if (found < 0) break
+            val (headSize, headSizeLen) = readVint(buffer, found + 4) ?: return null
+            val contentStart = found + 4 + headSizeLen
+            val contentEnd = minOf(buffer.size.toLong(), contentStart.toLong() + headSize).toInt()
+            var pos = contentStart
+            while (pos < contentEnd) {
+                val (elId, idLen) = readElementId(buffer, pos) ?: break
+                val (elSize, sizeLen) = readVint(buffer, pos + idLen) ?: break
+                val seekStart = pos + idLen + sizeLen
+                val seekEnd = minOf(contentEnd.toLong(), seekStart.toLong() + elSize).toInt()
+                if (elId == 0x4DBB) {
+                    var subPos = seekStart
+                    var isTracks = false
+                    var seekPosition: Long? = null
+                    while (subPos < seekEnd) {
+                        val (subId, subIdLen) = readElementId(buffer, subPos) ?: break
+                        val (subSize, subSizeLen) = readVint(buffer, subPos + subIdLen) ?: break
+                        val subData = subPos + subIdLen + subSizeLen
+                        if (subData > seekEnd) break
+                        val subLen = minOf(subSize.toInt(), seekEnd - subData)
+                        if (subLen < 0) break
+                        when (subId) {
+                            0x53AB -> {
+                                isTracks = subLen == 4 &&
+                                    buffer[subData] == 0x16.toByte() &&
+                                    buffer[subData + 1] == 0x54.toByte() &&
+                                    buffer[subData + 2] == 0xAE.toByte() &&
+                                    buffer[subData + 3] == 0x6B.toByte()
+                            }
+                            0x53AC -> {
+                                if (subLen in 1..8) {
+                                    var value = 0L
+                                    var overflow = false
+                                    for (i in 0 until subLen) {
+                                        if (i == 0 && subLen == 8 && (buffer[subData].toInt() and 0x80) != 0) {
+                                            overflow = true
+                                            break
+                                        }
+                                        value = (value shl 8) or (buffer[subData + i].toInt() and 0xFF).toLong()
+                                    }
+                                    if (!overflow) seekPosition = value
+                                }
+                            }
+                        }
+                        val nextSub = subData.toLong() + subSize
+                        if (nextSub <= subPos || nextSub > seekEnd) break
+                        subPos = nextSub.toInt()
+                    }
+                    if (isTracks && seekPosition != null) {
+                        return segmentDataStart + seekPosition
+                    }
+                }
+                if (seekEnd <= pos) break
+                pos = seekEnd
+            }
+            searchFrom = contentStart + 1
+        }
+        return null
+    }
+
+    private fun findSegmentDataStart(buffer: ByteArray): Long? {
+        val segmentId = byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67)
+        val firstId = readElementId(buffer, 0)
+        var startFrom = 0
+        if (firstId != null && firstId.first == 0x1A45DFA3) {
+            val headerSize = readVint(buffer, firstId.second)
+            if (headerSize != null) {
+                val afterEbml = firstId.second.toLong() + headerSize.second.toLong() + headerSize.first
+                if (afterEbml in 4L until buffer.size.toLong()) {
+                    startFrom = afterEbml.toInt()
+                }
+            }
+        }
+        val segPos = indexOf(buffer, segmentId, startFrom)
+            .takeIf { it >= 0 }
+            ?: indexOf(buffer, segmentId, 0)
+        if (segPos < 0) return null
+        val (_, segSizeLen) = readVint(buffer, segPos + 4) ?: return null
+        val dataStart = segPos.toLong() + 4L + segSizeLen.toLong()
+        return dataStart.takeIf { it <= buffer.size.toLong() }
     }
 
     private fun isMp4Header(bytes: ByteArray): Boolean =
@@ -453,16 +657,25 @@ class StreamAudioProbeService @Inject constructor(
 
     private data class HeaderFetch(
         val bytes: ByteArray?,
-        val rateLimited: StreamAudioProbeResult.RateLimited? = null
+        val rateLimited: StreamAudioProbeResult.RateLimited? = null,
+        val failureReason: String? = null,
+        val failureDetail: String? = null,
+        val contentType: String? = null
     )
 
-    private fun fetchBytes(url: String, range: String, cooldownKey: String): HeaderFetch {
+    private fun fetchBytes(
+        url: String,
+        range: String,
+        cooldownKey: String,
+        timeoutMs: Long = PROBE_TIMEOUT_MS,
+        maxBytes: Long = HEADER_RANGE_BYTES
+    ): HeaderFetch {
         // Derive a client with a hard call timeout so a stalled CDN cannot keep
         // an IO thread (and a debrid range request) alive past the probe budget.
         // newBuilder() shares the dispatcher and connection pool with the
         // injected client, so this is cheap.
         val probeClient = okHttpClient.newBuilder()
-            .callTimeout(PROBE_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
         return runCatching {
             val request = Request.Builder()
@@ -470,6 +683,7 @@ class StreamAudioProbeService @Inject constructor(
                 .header("Range", range)
                 .build()
             probeClient.newCall(request).execute().use { response ->
+                val contentType = response.header("Content-Type")
                 if (!response.isSuccessful) {
                     val outcome = ProbeHttpPolicy.classify(response.code)
                     if (ProbeHttpPolicy.stopsBatch(outcome)) {
@@ -484,25 +698,44 @@ class StreamAudioProbeService @Inject constructor(
                             rateLimited = StreamAudioProbeResult.RateLimited(
                                 httpCode = response.code,
                                 retryAfterMs = cooldown
-                            )
+                            ),
+                            failureReason = "http_${response.code}",
+                            contentType = contentType
                         )
                     }
-                    return HeaderFetch(bytes = null)
+                    return HeaderFetch(
+                        bytes = null,
+                        failureReason = "http_${response.code}",
+                        failureDetail = contentType?.let { "ct=$it" },
+                        contentType = contentType
+                    )
                 }
 
                 val source = response.body.source()
                 val buffer = Buffer()
                 var totalRead = 0L
-                while (totalRead < HEADER_RANGE_BYTES && !source.exhausted()) {
-                    val read = source.read(buffer, HEADER_RANGE_BYTES - totalRead)
+                while (totalRead < maxBytes && !source.exhausted()) {
+                    val read = source.read(buffer, maxBytes - totalRead)
                     if (read == -1L) break
                     totalRead += read
                 }
-                HeaderFetch(bytes = buffer.readByteArray())
+                HeaderFetch(
+                    bytes = buffer.readByteArray(),
+                    contentType = contentType
+                )
             }
         }.getOrElse { error ->
-            Log.d(TAG, "Header fetch failed: ${error.message}")
-            HeaderFetch(bytes = null)
+            val reason = if (error is java.net.SocketTimeoutException || error is java.io.InterruptedIOException) {
+                "timeout"
+            } else {
+                "fetch_error"
+            }
+            Log.d(TAG, "Header fetch failed ($reason): ${error::class.simpleName}")
+            HeaderFetch(
+                bytes = null,
+                failureReason = reason,
+                failureDetail = error::class.simpleName
+            )
         }
     }
 
@@ -822,10 +1055,20 @@ class StreamAudioProbeService @Inject constructor(
         /** 256 KB header window. */
         const val HEADER_RANGE_BYTES = 262_144L
 
+        /** 64 KB follow-up read when MKV SeekHead points past the initial 256 KB. */
+        const val SEEKHEAD_RANGE_BYTES = 65_536L
+
+        /** Guard against corrupt/absurd SeekPosition offsets (> 2 GiB). */
+        const val MAX_SEEKHEAD_OFFSET_BYTES = 2L * 1024L * 1024L * 1024L
+
         /**
-         * Per-probe wall clock budget. Addon resolve URLs (Torrentio/Comet ->
-         * TorBox) redirect through the addon first; 4.5 s timed out on the TV.
+         * Per-probe wall clock budget for background batch/focus probes.
          */
         const val PROBE_TIMEOUT_MS = 8_000L
+
+        /** Longer budget for explicit on-demand "Verificar ahora" probes (`origin = "explain"`). */
+        const val EXPLAIN_PROBE_TIMEOUT_MS = 20_000L
+
+        const val EXPLAIN_ORIGIN = "explain"
     }
 }

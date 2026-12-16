@@ -86,11 +86,13 @@ internal object StreamListComputer {
 
         if (filtered.size <= 1) return filtered
 
-        val qualityKeyMap = HashMap<Stream, LatinoStreamRanker.QualitySortKey>(filtered.size)
+        // Identity maps: Stream is a large data class, so a HashMap lookup deep-hashes every field
+        // (badges, hints, clientResolve...) on each of the ~n·log n comparisons of the sort.
+        val qualityKeyMap = java.util.IdentityHashMap<Stream, LatinoStreamRanker.QualitySortKey>(filtered.size)
         for (stream in filtered) {
             qualityKeyMap[stream] = LatinoStreamRanker.qualitySortKey(stream)
         }
-        val attrMap = HashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
+        val attrMap = java.util.IdentityHashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
         if (sortMode == StreamSortMode.MEJOR_CON_LATINO) {
             for (stream in filtered) {
                 attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)

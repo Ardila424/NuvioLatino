@@ -112,6 +112,7 @@ private const val NO_AUDIO_DATA_BADGE = "❔ Sin datos de audio"
 private const val BATCH_PROBE_CONCURRENCY = 2
 private const val FOCUS_PROBE_DELAY_MS = 1_200L
 private const val INVARIANTS_DEBOUNCE_MS = 500L
+private const val BADGE_PUBLISH_INTERVAL_MS = 400L
 
 @HiltViewModel
 class StreamScreenViewModel @Inject constructor(
@@ -304,17 +305,31 @@ class StreamScreenViewModel @Inject constructor(
                 return@launch
             }
             var pending = newGroups
+            // Badging still runs in small chunks (cancellable, early cards first), but the result is
+            // published at most every BADGE_PUBLISH_INTERVAL_MS. Publishing per 5-stream chunk re-copied,
+            // re-sorted and re-rendered the whole ~670-stream list ~135 times: ~25 s of CPU and GC churn
+            // on the TV, which is what made scrolling stutter for the first 40-50 s.
+            val unpublished = LinkedHashMap<String, Stream>()
+            var lastPublishNanos = 0L
             while (pending.isNotEmpty()) {
                 val allNewStreams = pending.flatMap { it.streams }
                 val chunks = allNewStreams.chunked(5)
-                for (chunk in chunks) {
+                for ((chunkIndex, chunk) in chunks.withIndex()) {
                     ensureActive()
                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
                     val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup), latinTitles = latinAlternativeTitles)
                         .firstOrNull()?.streams ?: chunk
                     val annotatedChunk = annotateSameSourceBadges(badgedChunk)
                     ensureActive()
-                    val badgedByKey = annotatedChunk.associateBy { it.badgeMergeKey() }
+                    annotatedChunk.forEach { unpublished[it.badgeMergeKey()] = it }
+                    val isLastChunk = chunkIndex == chunks.lastIndex
+                    val sinceLastPublishMs = (System.nanoTime() - lastPublishNanos) / 1_000_000L
+                    if (!isLastChunk && lastPublishNanos != 0L && sinceLastPublishMs < BADGE_PUBLISH_INTERVAL_MS) {
+                        continue
+                    }
+                    val badgedByKey: Map<String, Stream> = HashMap(unpublished)
+                    unpublished.clear()
+                    lastPublishNanos = System.nanoTime()
                     updateUiStateIfChanged { state ->
                         val updatedAddonStreams = state.addonStreams.map { group ->
                             group.copy(
