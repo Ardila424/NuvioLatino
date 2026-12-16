@@ -605,6 +605,11 @@ fun AdvancedSettingsContent(
                         )
                     }
                 )
+                SettingsActionRow(
+                    title = stringResource(R.string.advanced_latino_share_diagnostics),
+                    subtitle = stringResource(R.string.advanced_latino_share_diagnostics_subtitle),
+                    onClick = { viewModel.onEvent(AdvancedSettingsEvent.StartDiagnosticsShare) }
+                )
             }
         }
 
@@ -893,6 +898,21 @@ fun AdvancedSettingsContent(
             },
             onDismiss = { showSentryDialog = false }
         )
+    }
+
+    if (uiState.diagnosticsShareActive) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { viewModel.onEvent(AdvancedSettingsEvent.StopDiagnosticsShare) },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            com.nuvio.tv.ui.screens.addon.QrCodeOverlay(
+                qrBitmap = uiState.diagnosticsShareQrBitmap,
+                serverUrl = uiState.diagnosticsShareUrl,
+                instruction = uiState.diagnosticsShareError
+                    ?: stringResource(R.string.advanced_latino_share_diagnostics_qr_instruction),
+                onClose = { viewModel.onEvent(AdvancedSettingsEvent.StopDiagnosticsShare) }
+            )
+        }
     }
 }
 

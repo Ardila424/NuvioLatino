@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
+import com.nuvio.tv.core.diagnostics.DiagnosticsSnapshotHolder
+import com.nuvio.tv.core.diagnostics.StreamScreenSnapshot
 import com.nuvio.tv.core.debrid.DebridProviders
 import com.nuvio.tv.core.debrid.DebridStreamPresentation
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
@@ -140,6 +143,7 @@ class StreamScreenViewModel @Inject constructor(
     private val streamAudioProbeService: StreamAudioProbeService,
     private val releaseGroupStats: ReleaseGroupStatsStore,
     private val verdictFeedbackDataStore: com.nuvio.tv.data.local.VerdictFeedbackDataStore,
+    private val diagnosticsSnapshotHolder: DiagnosticsSnapshotHolder,
     private val tmdbService: TmdbService,
     party: com.nuvio.tv.core.party.PartyRepository,
     profileManager: com.nuvio.tv.core.profile.ProfileManager,
@@ -793,6 +797,7 @@ class StreamScreenViewModel @Inject constructor(
                 "provenance" to provenanceName
             )
             dismissVerdict()
+            scheduleInvariantsAndChipCounts()
         }
     }
 
@@ -2238,6 +2243,59 @@ class StreamScreenViewModel @Inject constructor(
                     "detail" to violation.detail
                 )
             }
+            publishDiagnosticsSnapshot(state, allStreams, latinoChip, latinoCards)
+        }
+    }
+
+    private suspend fun publishDiagnosticsSnapshot(
+        state: StreamScreenUiState,
+        allStreams: List<Stream>,
+        latinoChip: Int,
+        latinoCards: Int
+    ) {
+        val cachedProbes = LinkedHashMap<String, StreamScreenSnapshot.CachedProbeSummary>()
+        for (stream in allStreams) {
+            if (NativeStreamBadgeDetector.isRemux(stream)) {
+                val cached = runCatching { streamAudioProbeService.cachedProbeResult(stream) }.getOrNull()
+                if (cached is StreamAudioProbeResult.Success) {
+                    cachedProbes[NuvioEvents.streamKey(stream)] = StreamScreenSnapshot.summarizeProbe(cached)
+                }
+            }
+        }
+        val feedbackEntries = runCatching { verdictFeedbackDataStore.recent(50) }.getOrDefault(emptyList())
+        val baseInput = StreamScreenSnapshot.Input(
+            appVersion = BuildConfig.VERSION_NAME,
+            capturedAtMs = System.currentTimeMillis(),
+            videoId = videoId,
+            contentType = contentType,
+            season = season,
+            episode = episode,
+            selectedQuickFilter = state.selectedQuickFilter,
+            selectedSortMode = state.selectedSortMode,
+            selectedAddonFilter = state.selectedAddonFilter,
+            latinAlternativeTitles = latinAlternativeTitles.toList(),
+            latinoEnabled = latinoFeaturesEnabled,
+            preferredReleaseGroup = if (season != null && episode != null) previousEpisodeReleaseGroup else null,
+            preferredInfoHash = if (season != null && episode != null) previousEpisodeInfoHash else null,
+            chipCounts = StreamScreenSnapshot.computeChipCounts(
+                streams = allStreams,
+                latinAlternativeTitles = latinAlternativeTitles,
+                latinoEnabled = latinoFeaturesEnabled
+            ).copy(
+                latinoChip = latinoChip,
+                latinoCards = latinoCards
+            ),
+            streams = allStreams,
+            cachedProbes = cachedProbes,
+            verdictFeedback = feedbackEntries
+        )
+        diagnosticsSnapshotHolder.publish {
+            StreamScreenSnapshot.build(
+                baseInput.copy(
+                    events = NuvioEvents.snapshot(),
+                    violations = NuvioEvents.violations()
+                )
+            )
         }
     }
 

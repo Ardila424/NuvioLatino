@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "appVersion": "1.1.0-latino.4",
+  "capturedAtMs": 1765840000000,
+  "videoId": "tt12037194",
+  "contentType": "movie",
+  "season": null,
+  "episode": null,
+  "selectedQuickFilter": "ALL",
+  "selectedSortMode": "MEJOR_CON_LATINO",
+  "selectedAddonFilter": null,
+  "latinAlternativeTitles": [
+    "Proyecto Fin del Mundo"
+  ],
+  "latinoEnabled": true,
+  "preferredReleaseGroup": null,
+  "preferredInfoHash": null,
+  "chipCounts": {
+    "all": 3,
+    "latinoChip": 2,
+    "latinoCards": 2,
+    "spanish": 2,
+    "remux": 2,
+    "uhd4k": 2
+  },
+  "streams": [
+    {
+      "streamKey": "1a2b3c4d5e",
+      "name": "TorBox · 4K REMUX",
+      "title": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM",
+      "description": "80.4 GB · Dolby Vision · AC3 5.1",
+      "addonName": "Torrentio",
+      "urlHost": "cdn.torbox.app",
+      "infoHash": "1111111111111111111111111111111111111111",
+      "fileIdx": 0,
+      "behaviorHints": {
+        "bingeGroup": "tb-remux-1",
+        "filename": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM.mkv",
+        "videoSize": 86328844288
+      },
+      "clientResolve": {
+        "type": "debrid",
+        "service": "torbox",
+        "isCached": true,
+        "infoHash": "1111111111111111111111111111111111111111",
+        "fileIdx": 0,
+        "torrentName": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM",
+        "filename": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM.mkv",
+        "raw": {
+          "torrentName": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM",
+          "filename": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM.mkv",
+          "size": 86328844288,
+          "folderSize": 86328844288,
+          "parsed": {
+            "resolution": "4k",
+            "quality": "BluRay REMUX",
+            "hdr": ["DV", "HDR10"],
+            "languages": ["es-419", "en"],
+            "group": "BTM"
+          }
+        }
+      },
+      "debridCacheStatus": {
+        "providerId": "torbox",
+        "providerName": "TorBox",
+        "state": "CACHED",
+        "cachedName": "Project.Hail.Mary.2026.2160p.UHD.BluRay.REMUX.DV.HDR.MULTi.LATINO-BTM.mkv",
+        "cachedSize": 86328844288
+      },
+      "badges": [
+        {
+          "name": "🇲🇽 LATINO (Verificado)",
+          "tagColor": "#059669",
+          "tagStyle": "",
+          "textColor": "#FFFFFF",
+          "borderColor": "#10B981"
+        }
+      ]
+    },
+    {
+      "streamKey": "6f7a8b9c0d",
+      "name": "Comet · 4K REMUX",
+      "title": "Proyecto.Fin.del.Mundo.2026.2160p.UHD.BluRay.REMUX.Latino-SiC",
+      "description": "77.2 GB · Español Latino Dual",
+      "addonName": "Comet",
+      "urlHost": "comet-proxy.example.com",
+      "infoHash": "2222222222222222222222222222222222222222",
+      "fileIdx": 0,
+      "behaviorHints": {
+        "bingeGroup": "comet-remux-2",
+        "filename": "Proyecto.Fin.del.Mundo.2026.2160p.UHD.BluRay.REMUX.Latino-SiC.mkv",
+        "videoSize": 82892857344
+      },
+      "clientResolve": {
+        "type": "debrid",
+        "service": "torbox",
+        "isCached": true,
+        "infoHash": "2222222222222222222222222222222222222222",
+        "fileIdx": 0,
+        "torrentName": "Proyecto.Fin.del.Mundo.2026.2160p.UHD.BluRay.REMUX.Latino-SiC",
+        "filename": "Proyecto.Fin.del.Mundo.2026.2160p.UHD.BluRay.REMUX.Latino-SiC.mkv",
+        "raw": {
+          "size": 82892857344
+        }
+      },
+      "badges": []
+    },
+    {
+      "streamKey": "a1b2c3d4e5",
+      "name": "TorBox · 1080p",
+      "title": "Project.Hail.Mary.2026.1080p.WEB-DL.DDP5.1.H264-FLUX",
+      "description": "12.4 GB · English",
+      "addonName": "Torrentio",
+      "urlHost": "cdn.torbox.app",
+      "infoHash": "3333333333333333333333333333333333333333",
+      "fileIdx": 0,
+      "behaviorHints": {
+        "bingeGroup": "tb-web-3",
+        "filename": "Project.Hail.Mary.2026.1080p.WEB-DL.DDP5.1.H264-FLUX.mkv",
+        "videoSize": 13314398617
+      },
+      "badges": [
+        {
+          "name": "🚫 Sin Latino (ENG)",
+          "tagColor": "#374151",
+          "tagStyle": "",
+          "textColor": "#D1D5DB",
+          "borderColor": "#4B5563"
+        }
+      ]
+    }
+  ],
+  "cachedProbes": {
+    "1a2b3c4d5e": {
+      "hasLatino": true,
+      "hasCastellano": false,
+      "detectedLanguages": ["es-419", "en"],
+      "provenance": "MKV_EBML",
+      "trackCount": 2,
+      "latinoPickTrackNumber": 2,
+      "latinoPickLanguage": "es-419",
+      "latinoPickName": "Español Latino",
+      "probedAtMs": 1765839990000
+    }
+  },
+  "verdictFeedback": [],
+  "events": [
+    "{\"t\":1765839999000,\"ev\":\"screen_streams_loaded\",\"videoId\":\"tt12037194\",\"total\":3,\"remux\":2}",
+    "{\"t\":1765839999500,\"ev\":\"chip_counts\",\"latinoChip\":2,\"latinoCards\":2,\"spanish\":2,\"remux\":2}"
+  ],
+  "violations": []
+}

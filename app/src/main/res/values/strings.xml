@@ -638,6 +638,9 @@
     <string name="advanced_player_stats_hud_subtitle">Show a button in stream info to toggle live cpu, memory, buffer, bitrate and thermal readings during playback</string>
     <string name="advanced_latino_diagnostics">Latino diagnostics (developer)</string>
     <string name="advanced_latino_diagnostics_subtitle">Emit structured NUVIO_EVT diagnostic events and runtime invariant checks in logcat</string>
+    <string name="advanced_latino_share_diagnostics">Share diagnostics over network</string>
+    <string name="advanced_latino_share_diagnostics_subtitle">Start a local LAN endpoint with QR code to export redacted stream snapshots and NUVIO_EVT logs</string>
+    <string name="advanced_latino_share_diagnostics_qr_instruction">Scan the QR code or open the URL on your PC to download the redacted diagnostic bundle</string>
     <string name="sentry_enable_dialog_title">Turn on crash reports?</string>
     <string name="sentry_enable_dialog_subtitle">Crash reports help identify device-specific failures without asking you to reproduce the issue with ADB logs.</string>
     <string name="sentry_disable_dialog_title">Turn off crash reports?</string>

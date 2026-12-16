@@ -599,6 +599,9 @@
     <string name="advanced_player_stats_hud_subtitle">Muestra un botón en la información de transmisión para alternar lecturas en vivo de CPU, memoria, búfer, velocidad de bits y temperatura durante la reproducción</string>
     <string name="advanced_latino_diagnostics">Diagnóstico Latino (desarrollador)</string>
     <string name="advanced_latino_diagnostics_subtitle">Registra eventos estructurados NUVIO_EVT y comprobaciones de invariantes en logcat</string>
+    <string name="advanced_latino_share_diagnostics">Compartir diagnóstico por red</string>
+    <string name="advanced_latino_share_diagnostics_subtitle">Inicia un servidor local con QR para descargar el paquete sin claves ni URLs privadas</string>
+    <string name="advanced_latino_share_diagnostics_qr_instruction">Escanea el QR o abre esta URL en tu PC para descargar el diagnóstico de fuentes</string>
     <string name="sentry_enable_dialog_title">¿Activar informes de fallos?</string>
     <string name="sentry_enable_dialog_subtitle">Los informes de fallos ayudan a identificar errores específicos del dispositivo sin pedirte que reproduzcas el problema con registros ADB.</string>
     <string name="sentry_disable_dialog_title">¿Desactivar informes de fallos?</string>

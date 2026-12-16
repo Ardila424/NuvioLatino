@@ -302,12 +302,23 @@ android {
         }
     }
 
+    val requestedAbis = providers.gradleProperty("tvAbi").orNull
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+
     splits {
         abi {
             isEnable = !buildingAppBundle
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-            isUniversalApk = true
+            if (requestedAbis.isNotEmpty()) {
+                include(*requestedAbis.toTypedArray())
+                isUniversalApk = false
+            } else {
+                include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+                isUniversalApk = true
+            }
         }
     }
 
