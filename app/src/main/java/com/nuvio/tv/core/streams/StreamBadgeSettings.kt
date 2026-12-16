@@ -6,7 +6,8 @@ data class StreamBadgeSettings(
     val showAddonLogo: Boolean = true,
     val badgePlacement: StreamBadgePlacement = StreamBadgePlacement.BOTTOM,
     val showInPlayer: Boolean = false,
-    val playerBadgeSource: String = ""
+    val playerBadgeSource: String = "",
+    val groupDuplicateStreams: Boolean = true
 )
 
 enum class StreamBadgePlacement {

@@ -136,4 +136,30 @@ internal object StreamListComputer {
 
         return filtered.sortedWith(comparator)
     }
+
+    fun computeGroupedStreams(
+        allStreams: List<Stream>,
+        addonFilter: String?,
+        quickFilter: StreamQuickFilter,
+        sortMode: StreamSortMode = StreamSortMode.CALIDAD,
+        latinAlternativeTitles: List<String> = emptyList(),
+        preferredReleaseGroup: String? = null,
+        preferredInfoHash: String? = null,
+        groupDuplicates: Boolean = true
+    ): List<StreamGroup> {
+        val sorted = computeFilteredStreams(
+            allStreams = allStreams,
+            addonFilter = addonFilter,
+            quickFilter = quickFilter,
+            sortMode = sortMode,
+            latinAlternativeTitles = latinAlternativeTitles,
+            preferredReleaseGroup = preferredReleaseGroup,
+            preferredInfoHash = preferredInfoHash
+        )
+        return if (groupDuplicates) {
+            StreamDuplicateGrouper.group(sorted)
+        } else {
+            sorted.map { StreamGroup(primary = it, alternates = emptyList()) }
+        }
+    }
 }

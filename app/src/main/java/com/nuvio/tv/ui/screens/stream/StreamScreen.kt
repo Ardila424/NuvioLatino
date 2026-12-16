@@ -107,12 +107,14 @@ import com.nuvio.tv.core.util.AppLanguage
 import com.nuvio.tv.core.streams.StreamBadgeSettings
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.ui.components.SourceChipItem
 import com.nuvio.tv.ui.components.SourceChipStatus
 import com.nuvio.tv.ui.components.P2pConsentDialog
 import com.nuvio.tv.ui.components.StreamInlineBadges
 import com.nuvio.tv.ui.components.displayBadges
 import com.nuvio.tv.ui.components.hasVerifiedLatinoBadge
+import com.nuvio.tv.ui.components.withoutLatinoProvenance
 import com.nuvio.tv.ui.components.StreamOption
 import com.nuvio.tv.ui.components.StreamOptionDialog
 import com.nuvio.tv.ui.components.StreamRefreshChip
@@ -128,6 +130,7 @@ import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.navigation.sourceSelectionRestoreTarget
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+
 import kotlinx.coroutines.delay as coroutineDelay
 import kotlinx.coroutines.launch as coroutineLaunch
 import androidx.lifecycle.Lifecycle
@@ -140,6 +143,8 @@ import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+
+private val MULTILINE_DESCRIPTION_REGEX = Regex("\\s*\\r?\\n\\s*")
 
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -473,6 +478,31 @@ fun StreamScreen(
             }
         )
 
+        val handleStreamSelected: (Stream) -> Unit = { stream ->
+            val currentIndex = uiState.filteredStreams.indexOfFirst {
+                it.url == stream.url &&
+                    it.infoHash == stream.infoHash &&
+                    it.ytId == stream.ytId &&
+                    it.serverTarget == stream.serverTarget &&
+                    it.addonName == stream.addonName
+            }
+            if (currentIndex >= 0) {
+                focusedStreamIndex = currentIndex
+            }
+            scope.coroutineLaunch {
+                val playbackInfo = viewModel.resolveStreamForPlayback(
+                    stream = stream,
+                    progressPercent = (resumePercent?.toDouble() ?: 0.0) * 100.0
+                )
+                if (playbackInfo != null) {
+                    viewModel.persistBingeGroupForStream(stream)
+                    pendingRestoreOnResume = true
+                    routePlayback(playbackInfo)
+                    viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                }
+            }
+        }
+
         if (!uiState.autoPlayDecided) {
             // Don't render overlay or stream list until ViewModel decides
             // whether direct autoplay is active ΓÇö prevents single-frame flash.
@@ -517,6 +547,8 @@ fun StreamScreen(
                     resumeText = resumeText,
                     error = uiState.error,
                     streams = uiState.filteredStreams,
+                    displayBadgesByKey = uiState.displayBadgesByKey,
+                    duplicateAlternatesByPrimaryKey = uiState.duplicateAlternatesByPrimaryKey,
                     availableAddons = uiState.availableAddons,
                     sourceChips = uiState.sourceChips,
                     selectedAddonFilter = uiState.selectedAddonFilter,
@@ -533,7 +565,7 @@ fun StreamScreen(
                     onVerifyMore = { viewModel.probeMoreStreams() },
                     latinoFeaturesEnabled = latinoFeaturesEnabled,
                     onStreamFocused = { viewModel.onEvent(StreamScreenEvent.OnStreamFocused(it)) },
-                    onStreamLongClick = if (latinoFeaturesEnabled) {
+                    onStreamLongClick = if (latinoFeaturesEnabled || uiState.duplicateAlternatesByPrimaryKey.isNotEmpty()) {
                         { stream -> viewModel.explainVerdict(stream) }
                     } else null,
                     onRefresh = { viewModel.onEvent(StreamScreenEvent.OnRefresh) },
@@ -553,30 +585,7 @@ fun StreamScreen(
                             }
                         }
                     },
-                    onStreamSelected = { stream ->
-                        val currentIndex = uiState.filteredStreams.indexOfFirst {
-                            it.url == stream.url &&
-                                it.infoHash == stream.infoHash &&
-                                it.ytId == stream.ytId &&
-                                it.serverTarget == stream.serverTarget &&
-                                it.addonName == stream.addonName
-                        }
-                        if (currentIndex >= 0) {
-                            focusedStreamIndex = currentIndex
-                        }
-                        scope.coroutineLaunch {
-                            val playbackInfo = viewModel.resolveStreamForPlayback(
-                                stream = stream,
-                                progressPercent = (resumePercent?.toDouble() ?: 0.0) * 100.0
-                            )
-                            if (playbackInfo != null) {
-                                viewModel.persistBingeGroupForStream(stream)
-                                pendingRestoreOnResume = true
-                                routePlayback(playbackInfo)
-                                viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
-                            }
-                        }
-                    },
+                    onStreamSelected = handleStreamSelected,
                     focusedStreamIndex = focusedStreamIndex,
                     shouldRestoreFocusedStream = restoreFocusedStream,
                     onRestoreFocusedStreamHandled = {
@@ -628,10 +637,16 @@ fun StreamScreen(
         val explanation = uiState.verdictExplanation
         val explainedStream = uiState.verdictExplanationStream
         if (explanation != null && explainedStream != null) {
+            val alternates = uiState.duplicateAlternatesByPrimaryKey[explainedStream.badgeMergeKey()].orEmpty()
             VerdictExplanationDialog(
                 explanation = explanation,
                 isReprobing = uiState.verdictReprobeInProgress,
                 showDiagnosticFeedback = NuvioEvents.isEnabled(),
+                alternates = alternates,
+                onSelectAlternate = { alt ->
+                    viewModel.dismissVerdict()
+                    handleStreamSelected(alt)
+                },
                 onReprobe = { viewModel.reprobe(explainedStream) },
                 onReportWrong = { userSays -> viewModel.reportWrongVerdict(explainedStream, userSays) },
                 onDismiss = { viewModel.dismissVerdict() }
@@ -851,6 +866,8 @@ private fun RightStreamSection(
     resumeText: String?,
     error: String?,
     streams: List<Stream>,
+    displayBadgesByKey: Map<String, List<StreamBadge>> = emptyMap(),
+    duplicateAlternatesByPrimaryKey: Map<String, List<Stream>> = emptyMap(),
     availableAddons: List<String>,
     sourceChips: List<SourceChipItem>,
     selectedAddonFilter: String?,
@@ -1252,6 +1269,8 @@ private fun RightStreamSection(
                         else -> {
                             StreamsList(
                                 streams = streams,
+                                displayBadgesByKey = displayBadgesByKey,
+                                duplicateAlternatesByPrimaryKey = duplicateAlternatesByPrimaryKey,
                                 sharedStream = sharedStream,
                                 partySource = partySource,
                                 onSharedStreamSelected = onSharedStreamSelected,
@@ -1385,6 +1404,8 @@ private fun EmptyState() {
 @Composable
 private fun StreamsList(
     streams: List<Stream>,
+    displayBadgesByKey: Map<String, List<StreamBadge>> = emptyMap(),
+    duplicateAlternatesByPrimaryKey: Map<String, List<Stream>> = emptyMap(),
     sharedStream: SharedStream?,
     partySource: PartySource?,
     onSharedStreamSelected: (Stream) -> Unit,
@@ -1596,6 +1617,8 @@ private fun StreamsList(
                 val isPartySource = partySource?.matches(stream) == true
                 StreamCard(
                     stream = stream,
+                    precomputedBadges = displayBadgesByKey[stream.badgeMergeKey()],
+                    duplicateCount = duplicateAlternatesByPrimaryKey[stream.badgeMergeKey()]?.size ?: 0,
                     showFileSizeBadges = showFileSizeBadges,
                     showAddonLogo = showAddonLogo,
                     badgePlacement = badgePlacement,
@@ -1637,6 +1660,8 @@ private fun StreamsList(
 @Composable
 private fun StreamCard(
     stream: Stream,
+    precomputedBadges: List<StreamBadge>? = null,
+    duplicateCount: Int = 0,
     showFileSizeBadges: Boolean,
     showAddonLogo: Boolean,
     badgePlacement: StreamBadgePlacement,
@@ -1658,15 +1683,31 @@ private fun StreamCard(
         stream.getDisplayDescription()
             // Addon payloads are multi-line; flatten them so the whole thing
             // fits in a couple of dense lines instead of being truncated.
-            ?.replace(Regex("\\s*\\r?\\n\\s*"), " · ")
+            ?.replace(MULTILINE_DESCRIPTION_REGEX, " · ")
             ?.trim()
     }
-    // Debrid addons initially return placeholders without the release name, so
-    // the presentation pass may have run before the filename/description were
-    // available. Re-detect here (cached per stream) and merge with the badges
-    // already attached by probes/imported rules.
-    val displayBadges = remember(stream, showLatinoBadges) {
-        stream.displayBadges(showLatinoBadges)
+    // Use precomputed badges from ViewModel when available (F1) so scrolling
+    // only applies the cheap provenance filter when Latino badges are off.
+    val dupBadge = remember(duplicateCount) {
+        if (duplicateCount > 0) {
+            StreamBadge(
+                name = "+$duplicateCount",
+                tagStyle = "dup-count",
+                tagColor = "#374151",
+                textColor = "#E5E7EB",
+                borderColor = "#6B7280"
+            )
+        } else {
+            null
+        }
+    }
+    val displayBadges = remember(stream, showLatinoBadges, precomputedBadges, dupBadge) {
+        val base = if (precomputedBadges != null) {
+            if (showLatinoBadges) precomputedBadges else precomputedBadges.withoutLatinoProvenance()
+        } else {
+            stream.displayBadges(showLatinoBadges)
+        }
+        if (dupBadge != null) base + dupBadge else base
     }
     var isFocused by remember { mutableStateOf(false) }
 
@@ -1956,6 +1997,8 @@ internal fun VerdictExplanationDialog(
     explanation: VerdictExplanation,
     isReprobing: Boolean,
     showDiagnosticFeedback: Boolean = NuvioEvents.isEnabled(),
+    alternates: List<Stream> = emptyList(),
+    onSelectAlternate: (Stream) -> Unit = {},
     onReprobe: () -> Unit,
     onReportWrong: (String) -> Unit,
     onDismiss: () -> Unit
@@ -2119,6 +2162,8 @@ internal fun VerdictExplanationDialog(
                             }
                         }
 
+                        // LazyListScope is not composable: no remember here (cheap pure mapping).
+                        val reasonMessage = VerdictExplainer.inconclusiveMessage(explanation.inconclusiveReason)
                         if (explanation.trackLines.isNotEmpty()) {
                             items(
                                 items = explanation.trackLines,
@@ -2126,25 +2171,59 @@ internal fun VerdictExplanationDialog(
                             ) { line ->
                                 VerdictDialogInfoItem(text = line, isWarning = false)
                             }
-                        } else if (explanation.level == VerdictLevel.BY_NAME || explanation.level == VerdictLevel.NONE) {
-                            item(key = "unverified_hint") {
-                                VerdictDialogInfoItem(
-                                    text = stringResource(R.string.verdict_unverified_probe_hint),
-                                    isWarning = false
-                                )
-                            }
                         } else {
-                            item(key = "no_tracks") {
-                                VerdictDialogInfoItem(
-                                    text = stringResource(R.string.verdict_no_tracks),
-                                    isWarning = false
-                                )
+                            if (reasonMessage != null) {
+                                item(key = "inconclusive_reason") {
+                                    VerdictDialogInfoItem(
+                                        text = if (reasonMessage.httpCode != null) {
+                                            stringResource(reasonMessage.resId, reasonMessage.httpCode)
+                                        } else {
+                                            stringResource(reasonMessage.resId)
+                                        },
+                                        isWarning = true
+                                    )
+                                }
+                            }
+                            if (explanation.level == VerdictLevel.BY_NAME || explanation.level == VerdictLevel.NONE) {
+                                item(key = "unverified_hint") {
+                                    VerdictDialogInfoItem(
+                                        text = stringResource(R.string.verdict_unverified_probe_hint),
+                                        isWarning = false
+                                    )
+                                }
+                            } else if (reasonMessage == null) {
+                                item(key = "no_tracks") {
+                                    VerdictDialogInfoItem(
+                                        text = stringResource(R.string.verdict_no_tracks),
+                                        isWarning = false
+                                    )
+                                }
                             }
                         }
 
                         if (cannotProbeMessage != null) {
                             item(key = "cannot_probe_reason") {
                                 VerdictDialogInfoItem(text = cannotProbeMessage, isWarning = true)
+                            }
+                        }
+
+                        if (alternates.isNotEmpty()) {
+                            item(key = "alternates_header") {
+                                Text(
+                                    text = stringResource(R.string.verdict_alternates_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = NuvioTheme.colors.TextPrimary,
+                                    modifier = Modifier.padding(top = NuvioTheme.spacing.xs)
+                                )
+                            }
+                            itemsIndexed(
+                                items = alternates,
+                                key = { idx, alt -> "${alt.badgeMergeKey()}#$idx" }
+                            ) { _, alt ->
+                                VerdictAlternateSourceItem(
+                                    stream = alt,
+                                    onClick = { onSelectAlternate(alt) }
+                                )
                             }
                         }
                     }
@@ -2230,6 +2309,49 @@ private fun VerdictDialogInfoItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun VerdictAlternateSourceItem(
+    stream: Stream,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val label = remember(stream) {
+        val shortName = stream.getDisplayName()
+            .replace(MULTILINE_DESCRIPTION_REGEX, " ")
+            .take(80)
+        "${stream.addonName} · $shortName"
+    }
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused },
+        colors = CardDefaults.colors(
+            containerColor = NuvioTheme.colors.BackgroundElevated,
+            focusedContainerColor = NuvioTheme.colors.Secondary
+        ),
+        border = CardDefaults.border(
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
+                shape = RoundedCornerShape(NuvioTheme.radii.md)
+            )
+        ),
+        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
+        scale = CardDefaults.scale(focusedScale = 1.01f)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (focused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         )
     }
 }

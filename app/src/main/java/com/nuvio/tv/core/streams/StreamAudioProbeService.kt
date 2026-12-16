@@ -90,6 +90,26 @@ class StreamAudioProbeService @Inject constructor(
     private val providerBudget = ProviderProbeBudget()
     private val inFlightMutex = Mutex()
     private val inFlightProbes = HashMap<String, Deferred<StreamAudioProbeResult>>()
+    private val inconclusiveLock = Any()
+    private val inconclusiveReasons = object : LinkedHashMap<String, String>(INCONCLUSIVE_LRU_CAPACITY, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > INCONCLUSIVE_LRU_CAPACITY
+    }
+
+    fun lastInconclusiveReason(stream: Stream): String? {
+        val key = AudioProbeCachePolicy.cacheKey(stream)
+        return synchronized(inconclusiveLock) { inconclusiveReasons[key] }
+    }
+
+    private fun recordInconclusiveReason(cacheKey: String, reason: String?) {
+        synchronized(inconclusiveLock) {
+            if (reason == null) {
+                inconclusiveReasons.remove(cacheKey)
+            } else {
+                inconclusiveReasons[cacheKey] = reason
+            }
+        }
+    }
 
     suspend fun probeStreamAudio(
         stream: Stream,
@@ -220,6 +240,7 @@ class StreamAudioProbeService @Inject constructor(
         val playableUrl = (resolution as? UrlResolution.Resolved)?.url
         if (playableUrl.isNullOrBlank()) {
             Log.d(TAG, "Probe inconclusive ($eventKey): reason=no_playable_url")
+            recordInconclusiveReason(cacheKey, "no_playable_url")
             emitProbeVerdict(
                 eventKey = eventKey,
                 result = StreamAudioProbeResult.Inconclusive,
@@ -289,6 +310,13 @@ class StreamAudioProbeService @Inject constructor(
         }
         val verdictReason = if (finalOutcome is StreamAudioProbeResult.Inconclusive) outcome.reason else null
         val verdictDetail = if (finalOutcome is StreamAudioProbeResult.Inconclusive) outcome.detail else null
+        when (finalOutcome) {
+            is StreamAudioProbeResult.Inconclusive ->
+                recordInconclusiveReason(cacheKey, verdictReason ?: "unknown")
+            is StreamAudioProbeResult.Success ->
+                recordInconclusiveReason(cacheKey, null)
+            is StreamAudioProbeResult.RateLimited -> Unit
+        }
         emitProbeVerdict(
             eventKey = eventKey,
             result = finalOutcome,
@@ -1070,5 +1098,7 @@ class StreamAudioProbeService @Inject constructor(
         const val EXPLAIN_PROBE_TIMEOUT_MS = 20_000L
 
         const val EXPLAIN_ORIGIN = "explain"
+
+        const val INCONCLUSIVE_LRU_CAPACITY = 300
     }
 }

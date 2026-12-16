@@ -623,14 +623,36 @@ class StreamAudioProbeServiceTest {
             MockWebServer().use { server ->
                 server.enqueue(MockResponse().setResponseCode(404).setBody("Not found"))
 
-                val result = newService().probeStreamAudio(httpStream(server.url("/missing.mkv").toString()))
+                val service = newService()
+                val stream = httpStream(server.url("/missing.mkv").toString())
+                val result = service.probeStreamAudio(stream)
                 assertEquals(StreamAudioProbeResult.Inconclusive, result)
 
                 val verdict = NuvioEvents.snapshot().last { it.contains("\"ev\":\"probe_verdict\"") }
                 assertTrue(verdict.contains("\"reason\":\"http_404\""))
+                assertEquals("http_404", service.lastInconclusiveReason(stream))
             }
         } finally {
             NuvioEvents.resetForTest()
+        }
+    }
+
+    @Test
+    fun `lastInconclusiveReason stores latest reason per stream and clears on success`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            server.enqueue(MockResponse().setResponseCode(206).setBody(Buffer().write(ebmlHeader + buildMkvTracksElement())))
+
+            val service = newService()
+            val stream = httpStream(server.url("/retry.mkv").toString())
+
+            assertEquals(null, service.lastInconclusiveReason(stream))
+            assertEquals(StreamAudioProbeResult.Inconclusive, service.probeStreamAudio(stream))
+            assertEquals("http_404", service.lastInconclusiveReason(stream))
+
+            val success = service.probeStreamAudio(stream, forceRefresh = true)
+            assertTrue(success is StreamAudioProbeResult.Success)
+            assertEquals(null, service.lastInconclusiveReason(stream))
         }
     }
 

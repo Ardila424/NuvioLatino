@@ -33,7 +33,38 @@ fun Stream.displayBadges(showLatinoBadges: Boolean): List<StreamBadge> {
                 !badge.name.contains("Sin Latino", ignoreCase = true))
     }
 
-    return if (showLatinoBadges) cleaned else cleaned.filterNot { it.isLatinoProvenanceBadge() }
+    return if (showLatinoBadges) cleaned else cleaned.withoutLatinoProvenance()
+}
+
+internal fun List<StreamBadge>.withoutLatinoProvenance(): List<StreamBadge> =
+    filterNot { it.isLatinoProvenanceBadge() }
+
+internal object StreamDisplayBadges {
+
+    /**
+     * Incrementally recomputes the display-badge cache for [streams]: streams whose
+     * object reference (`===`) matches [prevStreams] reuse their cached badge list
+     * without re-running native regex detection.
+     */
+    fun recompute(
+        prev: Map<String, List<StreamBadge>>,
+        prevStreams: List<Stream>,
+        streams: List<Stream>
+    ): Map<String, List<StreamBadge>> {
+        if (streams.isEmpty()) return emptyMap()
+        val prevStreamByKey = HashMap<String, Stream>(prevStreams.size)
+        for (stream in prevStreams) {
+            prevStreamByKey[stream.badgeMergeKey()] = stream
+        }
+        val next = HashMap<String, List<StreamBadge>>(streams.size)
+        for (stream in streams) {
+            val key = stream.badgeMergeKey()
+            val prevStream = prevStreamByKey[key]
+            val cached = if (prevStream != null && prevStream === stream) prev[key] else null
+            next[key] = cached ?: stream.displayBadges(showLatinoBadges = true)
+        }
+        return next
+    }
 }
 
 fun Stream.hasVerifiedLatinoBadge(): Boolean =

@@ -90,6 +90,31 @@ class SourceFallbackTest {
         assertEquals(candidates[2], next(candidates, settings = regexSettings))
     }
 
+    @Test
+    fun alternateAddonWithSameInfoHashIsTriedBeforeOtherSources() {
+        val alternateSameFile = stream(
+            name = "Alt Same",
+            url = "https://example.com/alt.mkv",
+            infoHash = HASH
+        ).copy(addonName = "Comet")
+        val otherFile = stream(
+            name = "Other",
+            url = "https://example.com/other.mkv",
+            infoHash = "0000000000000000000000000000000000000000"
+        ).copy(addonName = "Torrentio")
+
+        val picked = nextSourceFallbackCandidate(
+            streams = listOf(otherFile, alternateSameFile),
+            settings = settings,
+            installedAddonNames = setOf("Torrentio", "Comet", "Test"),
+            triedKeys = emptySet(),
+            failedAddonName = "Test",
+            failedInfoHash = HASH
+        )
+
+        assertEquals(alternateSameFile, picked)
+    }
+
     private fun next(
         streams: List<Stream>,
         settings: PlayerSettings = this.settings,

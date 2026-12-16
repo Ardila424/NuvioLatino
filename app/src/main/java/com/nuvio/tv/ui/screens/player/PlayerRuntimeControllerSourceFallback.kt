@@ -172,6 +172,22 @@ internal fun nextSourceFallbackCandidate(
             (failedInfoHash != null && stream.addonName == failedAddonName &&
                 stream.getEffectiveInfoHash().equals(failedInfoHash, ignoreCase = true))
     }
+    if (!failedInfoHash.isNullOrBlank()) {
+        val sameHashAlternates = untried.filter { stream ->
+            stream.getEffectiveInfoHash().equals(failedInfoHash, ignoreCase = true)
+        }
+        if (sameHashAlternates.isNotEmpty()) {
+            StreamAutoPlaySelector.selectAutoPlayStream(
+                streams = sameHashAlternates,
+                mode = settings.streamAutoPlayMode,
+                regexPattern = settings.streamAutoPlayRegex,
+                source = settings.streamAutoPlaySource,
+                installedAddonNames = installedAddonNames,
+                selectedAddons = settings.streamAutoPlaySelectedAddons,
+                selectedPlugins = settings.streamAutoPlaySelectedPlugins
+            )?.let { return it }
+        }
+    }
     return StreamAutoPlaySelector.selectAutoPlayStream(
         streams = untried,
         mode = settings.streamAutoPlayMode,

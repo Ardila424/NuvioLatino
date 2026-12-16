@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.R
 import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.streams.LatinoTrackPick
 import com.nuvio.tv.core.streams.NativeStreamBadgeDetector
@@ -30,6 +31,11 @@ data class GroupStatSummary(
     val totalCount: Int
 )
 
+data class InconclusiveUiMessage(
+    val resId: Int,
+    val httpCode: Int? = null
+)
+
 data class VerdictExplanation(
     val level: VerdictLevel,
     val provenance: ProbeProvenance?,
@@ -41,7 +47,8 @@ data class VerdictExplanation(
     val canProbe: Boolean = true,
     val cannotProbeReason: CannotProbeReason? = null,
     val ambiguousSpanishTrackCount: Int = 0,
-    val groupStat: GroupStatSummary? = null
+    val groupStat: GroupStatSummary? = null,
+    val inconclusiveReason: String? = null
 )
 
 object VerdictExplainer {
@@ -51,7 +58,8 @@ object VerdictExplainer {
         cached: StreamAudioProbeResult?,
         inherited: StreamAudioProbeResult.Success? = null,
         latinTitles: List<String> = emptyList(),
-        groupStats: Map<String, ReleaseGroupLatinoStats.GroupStat> = emptyMap()
+        groupStats: Map<String, ReleaseGroupLatinoStats.GroupStat> = emptyMap(),
+        inconclusiveReason: String? = null
     ): VerdictExplanation {
         val provider = stream.clientResolve?.service
         val marker = NativeStreamBadgeDetector.findExplicitLatinoMarker(stream)
@@ -106,7 +114,8 @@ object VerdictExplainer {
                 nameMarker = marker ?: "Latino",
                 canProbe = canProbe,
                 cannotProbeReason = cannotProbeReason,
-                groupStat = groupStat
+                groupStat = groupStat,
+                inconclusiveReason = inconclusiveReason
             )
         }
 
@@ -120,8 +129,29 @@ object VerdictExplainer {
             nameMarker = null,
             canProbe = canProbe,
             cannotProbeReason = cannotProbeReason,
-            groupStat = groupStat
+            groupStat = groupStat,
+            inconclusiveReason = inconclusiveReason
         )
+    }
+
+    fun inconclusiveMessage(reason: String?): InconclusiveUiMessage? {
+        val raw = reason?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (raw == "timeout") return InconclusiveUiMessage(R.string.verdict_reason_timeout)
+        if (raw.startsWith("http_")) {
+            val code = raw.removePrefix("http_").toIntOrNull()
+            if (code != null && code in 400..599) {
+                return InconclusiveUiMessage(R.string.verdict_reason_http_error, httpCode = code)
+            }
+        }
+        return when (raw) {
+            "not_media" -> InconclusiveUiMessage(R.string.verdict_reason_not_media)
+            "mkv_no_tracks_in_header",
+            "mp4_no_moov" -> InconclusiveUiMessage(R.string.verdict_reason_no_tracks_in_header)
+            "hls_no_audio" -> InconclusiveUiMessage(R.string.verdict_reason_hls_no_audio)
+            "parse_error" -> InconclusiveUiMessage(R.string.verdict_reason_parse_error)
+            "no_playable_url" -> InconclusiveUiMessage(R.string.verdict_reason_no_playable_url)
+            else -> null
+        }
     }
 
     internal fun probeEligibility(stream: Stream): Pair<Boolean, CannotProbeReason?> {

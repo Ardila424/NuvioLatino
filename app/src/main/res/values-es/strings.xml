@@ -1423,6 +1423,8 @@
     <string name="settings_stream_player_badges_same">Mismas insignias que en la lista de fuentes</string>
     <string name="settings_stream_addon_logo_title">Logotipo del complemento</string>
     <string name="settings_stream_addon_logo_description">Muestra el logotipo y el nombre del complemento junto a las fuentes de vídeo.</string>
+    <string name="settings_stream_group_duplicates_title">Agrupar fuentes duplicadas</string>
+    <string name="settings_stream_group_duplicates_description">Agrupa copias idénticas del mismo archivo entre addons (+N) sin perder ninguna fuente al abrir detalles.</string>
     <string name="settings_stream_display_section">Visualización</string>
     <string name="settings_stream_badge_position_title">Posición de las etiquetas</string>
     <string name="settings_stream_badge_position_description">Elige si las etiquetas de Fusion y de tamaño aparecen encima o debajo de las tarjetas de las fuentes.</string>
@@ -1868,6 +1870,14 @@ Utilizas esta función bajo tu entera responsabilidad. P2P se puede desactivar e
     <string name="verdict_probe_blocked_not_cached">Verificación desactivada: esta fuente del debrid no está confirmada en caché.</string>
     <string name="verdict_ambiguous_spanish_notice">Hay %1$d pistas en español sin indicar región. Probablemente una sea Latina y otra Castellana, pero el archivo no dice cuál; el reproductor no cambiará la pista.</string>
     <string name="verdict_group_stat">Grupo %1$s: %2$d de %3$d verificaciones con Latino</string>
+    <string name="verdict_alternates_title">Mismo archivo en otros addons</string>
+    <string name="verdict_reason_timeout">El archivo no respondió a tiempo. Prueba de nuevo más tarde.</string>
+    <string name="verdict_reason_http_error">El servidor rechazó la lectura (error %1$d).</string>
+    <string name="verdict_reason_not_media">El enlace no devolvió un video (puede ser un aviso del addon).</string>
+    <string name="verdict_reason_no_tracks_in_header">El archivo no describe sus pistas al principio; no se pudo leer sin descargarlo.</string>
+    <string name="verdict_reason_hls_no_audio">La lista HLS no declara pistas de audio.</string>
+    <string name="verdict_reason_parse_error">No se pudo interpretar la cabecera del archivo.</string>
+    <string name="verdict_reason_no_playable_url">No hay un enlace listo para leer (puede no estar en caché).</string>
     <string name="verdict_wrong_prompt">¿Qué audio tiene realmente este archivo?</string>
     <string name="verdict_wrong_not_latino">No es Latino</string>
     <string name="verdict_wrong_is_latino">Sí es Latino</string>

@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.R
 import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.streams.ProbeAudioTrack
 import com.nuvio.tv.core.streams.ProbeProvenance
@@ -135,6 +136,48 @@ class VerdictExplainerTest {
 
         assertEquals(GroupStatSummary(group = "BTM", latinoCount = 9, totalCount = 10), withStats.groupStat)
         assertNull(withoutStats.groupStat)
+    }
+
+    @Test
+    fun `maps every inconclusive reason to user-friendly string resource`() {
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_timeout),
+            VerdictExplainer.inconclusiveMessage("timeout")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_http_error, httpCode = 404),
+            VerdictExplainer.inconclusiveMessage("http_404")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_http_error, httpCode = 503),
+            VerdictExplainer.inconclusiveMessage("http_503")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_not_media),
+            VerdictExplainer.inconclusiveMessage("not_media")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_no_tracks_in_header),
+            VerdictExplainer.inconclusiveMessage("mkv_no_tracks_in_header")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_no_tracks_in_header),
+            VerdictExplainer.inconclusiveMessage("mp4_no_moov")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_hls_no_audio),
+            VerdictExplainer.inconclusiveMessage("hls_no_audio")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_parse_error),
+            VerdictExplainer.inconclusiveMessage("parse_error")
+        )
+        assertEquals(
+            InconclusiveUiMessage(R.string.verdict_reason_no_playable_url),
+            VerdictExplainer.inconclusiveMessage("no_playable_url")
+        )
+        assertNull(VerdictExplainer.inconclusiveMessage(null))
+        assertNull(VerdictExplainer.inconclusiveMessage("unknown_custom"))
     }
 
     private fun baseStream(name: String, service: String?, isCached: Boolean = true) = Stream(

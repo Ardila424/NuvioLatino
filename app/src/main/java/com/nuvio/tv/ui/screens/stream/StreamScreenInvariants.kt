@@ -2,8 +2,11 @@ package com.nuvio.tv.ui.screens.stream
 
 import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.ui.components.compactBadgeLabel
 import com.nuvio.tv.ui.components.displayBadges
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Pure runtime invariants for the stream selection screen. Never throws and
@@ -15,7 +18,8 @@ object StreamScreenInvariants {
         val allStreams: List<Stream>,
         val filteredForLatino: List<Stream>?,
         val latinoChipCount: Int,
-        val latinoEnabled: Boolean
+        val latinoEnabled: Boolean,
+        val displayBadgesByKey: Map<String, List<StreamBadge>>? = null
     )
 
     data class Violation(
@@ -23,10 +27,16 @@ object StreamScreenInvariants {
         val detail: String
     )
 
-    fun countDisplayedLatinoCards(allStreams: List<Stream>, latinoEnabled: Boolean): Int {
+    fun countDisplayedLatinoCards(
+        allStreams: List<Stream>,
+        latinoEnabled: Boolean,
+        precomputedBadgesByKey: Map<String, List<StreamBadge>>? = null
+    ): Int {
         if (!latinoEnabled) return 0
         return allStreams.count { stream ->
-            stream.displayBadges(showLatinoBadges = true).any { badge ->
+            val badges = precomputedBadgesByKey?.get(stream.badgeMergeKey())
+                ?: stream.displayBadges(showLatinoBadges = true)
+            badges.any { badge ->
                 compactBadgeLabel(badge) == "LATINO ✓"
             }
         }
@@ -36,7 +46,11 @@ object StreamScreenInvariants {
         val violations = mutableListOf<Violation>()
 
         if (input.latinoEnabled) {
-            val cardsCount = countDisplayedLatinoCards(input.allStreams, latinoEnabled = true)
+            val cardsCount = countDisplayedLatinoCards(
+                allStreams = input.allStreams,
+                latinoEnabled = true,
+                precomputedBadgesByKey = input.displayBadgesByKey
+            )
             if (input.latinoChipCount != cardsCount) {
                 violations += Violation(
                     id = "chip_vs_cards",
@@ -65,5 +79,26 @@ object StreamScreenInvariants {
         }
 
         return violations
+    }
+
+    fun checkGrouping(ungroupedCount: Int, groups: List<StreamGroup>): List<Violation> {
+        val totalGrouped = groups.sumOf { 1 + it.alternates.size }
+        val seen = Collections.newSetFromMap(IdentityHashMap<Stream, Boolean>(totalGrouped.coerceAtLeast(4)))
+        var duplicates = 0
+        for (group in groups) {
+            if (!seen.add(group.primary)) duplicates++
+            for (alt in group.alternates) {
+                if (!seen.add(alt)) duplicates++
+            }
+        }
+        if (totalGrouped != ungroupedCount || duplicates > 0) {
+            return listOf(
+                Violation(
+                    id = "dedup_lost_stream",
+                    detail = "in=$ungroupedCount out=$totalGrouped dup=$duplicates"
+                )
+            )
+        }
+        return emptyList()
     }
 }

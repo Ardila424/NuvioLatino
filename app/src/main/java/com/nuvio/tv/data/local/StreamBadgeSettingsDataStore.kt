@@ -57,6 +57,7 @@ class StreamBadgeSettingsDataStore @Inject constructor(
     private val streamBadgePlacementKey = stringPreferencesKey("stream_badge_placement")
     private val showInPlayerKey = booleanPreferencesKey("show_badges_in_player")
     private val playerBadgeSourceKey = stringPreferencesKey("player_badge_source")
+    private val groupDuplicateStreamsKey = booleanPreferencesKey("group_duplicate_streams")
     private val legacyDebridStreamBadgeRulesKey = stringPreferencesKey("debrid_stream_badge_rules")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -72,7 +73,8 @@ class StreamBadgeSettingsDataStore @Inject constructor(
             showAddonLogo = prefs[showAddonLogoKey] ?: true,
             badgePlacement = prefs[streamBadgePlacementKey].toStreamBadgePlacement(),
             showInPlayer = prefs[showInPlayerKey] ?: false,
-            playerBadgeSource = prefs[playerBadgeSourceKey].orEmpty()
+            playerBadgeSource = prefs[playerBadgeSourceKey].orEmpty(),
+            groupDuplicateStreams = prefs[groupDuplicateStreamsKey] ?: true
         )
     }.shareIn(scope, SharingStarted.Eagerly, replay = 1)
 
@@ -107,6 +109,10 @@ class StreamBadgeSettingsDataStore @Inject constructor(
         store().edit { it[playerBadgeSourceKey] = source }
     }
 
+    suspend fun setGroupDuplicateStreams(enabled: Boolean) {
+        store().edit { it[groupDuplicateStreamsKey] = enabled }
+    }
+
     suspend fun setSettings(settings: StreamBadgeSettings) {
         store().edit {
             val normalized = settings.rules.normalized()
@@ -120,6 +126,7 @@ class StreamBadgeSettingsDataStore @Inject constructor(
             it[streamBadgePlacementKey] = settings.badgePlacement.name
             it[showInPlayerKey] = settings.showInPlayer
             it[playerBadgeSourceKey] = settings.playerBadgeSource
+            it[groupDuplicateStreamsKey] = settings.groupDuplicateStreams
         }
     }
 

@@ -649,6 +649,10 @@ class LayoutSettingsViewModel @Inject constructor(
         viewModelScope.launch { streamBadgeSettingsDataStore.setPlayerBadgeSource(source) }
     }
 
+    fun setGroupDuplicateStreams(enabled: Boolean) {
+        viewModelScope.launch { streamBadgeSettingsDataStore.setGroupDuplicateStreams(enabled) }
+    }
+
     fun setStreamBadgePlacement(placement: StreamBadgePlacement) {
         viewModelScope.launch { streamBadgeSettingsDataStore.setStreamBadgePlacement(placement) }
     }
@@ -1217,6 +1221,9 @@ data class StreamBadgeSettingsUiState(
 
     val badgePlacement: StreamBadgePlacement
         get() = settings.badgePlacement
+
+    val groupDuplicateStreams: Boolean
+        get() = settings.groupDuplicateStreams
 }
 
 data class CustomPosterQrState(

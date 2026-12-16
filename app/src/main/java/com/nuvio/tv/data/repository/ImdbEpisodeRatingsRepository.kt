@@ -27,6 +27,7 @@ class ImdbEpisodeRatingsRepository @Inject constructor(
     private val inFlight = mutableMapOf<String, kotlinx.coroutines.Deferred<List<ExternalEpisodeRating>>>()
     private val inFlightMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val seriesGraphConfigured = com.nuvio.tv.BuildConfig.IMDB_RATINGS_API_BASE_URL.isNotBlank()
 
     internal suspend fun getEpisodeRatings(
         imdbId: String?,
@@ -81,6 +82,9 @@ class ImdbEpisodeRatingsRepository @Inject constructor(
     }
 
     private suspend fun fetchEpisodeRatings(tmdbId: Int?): List<ExternalEpisodeRating> {
+        // Without IMDB_RATINGS_API_BASE_URL the Retrofit client points at http://localhost/, so every
+        // call failed on the TV and logged a stack trace per series at startup. No server: no ratings.
+        if (!seriesGraphConfigured) return emptyList()
         if (tmdbId != null && tmdbId > 0) {
             return fetchFromSeriesGraph(tmdbId)
         }

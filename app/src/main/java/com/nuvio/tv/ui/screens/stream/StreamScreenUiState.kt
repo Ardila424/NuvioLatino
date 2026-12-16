@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.stream
 
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.ui.components.SourceChipItem
 import com.nuvio.tv.ui.components.SourceChipStatus
 
@@ -33,6 +34,8 @@ data class StreamScreenUiState(
     val selectedQuickFilter: StreamQuickFilter = StreamQuickFilter.ALL,
     val selectedSortMode: StreamSortMode = StreamSortMode.CALIDAD,
     val filteredStreams: List<Stream> = emptyList(),
+    val displayBadgesByKey: Map<String, List<StreamBadge>> = emptyMap(),
+    val duplicateAlternatesByPrimaryKey: Map<String, List<Stream>> = emptyMap(),
     val availableAddons: List<String> = emptyList(),
     val sourceChips: List<SourceChipItem> = emptyList(),
     val autoPlayStream: Stream? = null,

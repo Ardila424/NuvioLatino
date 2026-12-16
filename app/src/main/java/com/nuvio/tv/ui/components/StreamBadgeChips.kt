@@ -268,6 +268,7 @@ private fun compactBadgePriority(badge: StreamBadge): Int = when {
     badge.tagStyle == "tech-dts" -> 7
     badge.tagStyle == "tech-audio" -> 8
     badge.tagStyle == "tech-size" -> 9
+    badge.tagStyle == "dup-count" -> 10
     badge.name == "🇲🇽 LATINO" -> 10
     badge.name.startsWith("🚫 Sin Latino") -> 11
     badge.tagStyle == "tech-meta" -> 12
@@ -284,6 +285,7 @@ internal fun compactBadgeLabel(badge: StreamBadge): String = when {
     badge.tagStyle == "tech-imax" || badge.name.equals("IMAX", ignoreCase = true) -> "IMAX"
     badge.name.contains("CASTELLANO") -> "ESPAÑOL"
     badge.name.contains("MULTI") -> "MULTI"
+    badge.tagStyle == "dup-count" -> badge.name
     else -> badge.name
 }
 
@@ -311,6 +313,8 @@ private fun compactBadgeColors(badge: StreamBadge): Triple<Color, Color, Color> 
         Triple(Color(0xFF0B0B0C), Color.White, Color(0xFF6B7280))
     badge.tagStyle == "tech-audio" || badge.tagStyle == "tech-meta" || badge.tagStyle == "tech-size" ->
         Triple(Color.Transparent, Color(0xFFD1D5DB), Color(0xFF4B5563))
+    badge.tagStyle == "dup-count" ->
+        Triple(Color(0xFF374151), Color(0xFFE5E7EB), Color(0xFF6B7280))
     else -> Triple(
         badge.tagColor.toBadgeColorOrNull() ?: Color.White.copy(alpha = 0.08f),
         badge.textColor.toBadgeColorOrNull() ?: Color.White,

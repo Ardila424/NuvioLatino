@@ -1555,6 +1555,8 @@
     <string name="settings_stream_player_badges_same">Same as stream badges</string>
     <string name="settings_stream_addon_logo_title">Addon logo</string>
     <string name="settings_stream_addon_logo_description">Show addon logo and name next to stream sources.</string>
+    <string name="settings_stream_group_duplicates_title">Group duplicate sources</string>
+    <string name="settings_stream_group_duplicates_description">Collapse identical torrent files across addons under one card (+N), keeping every source playable from the details menu.</string>
     <string name="settings_stream_display_section">Display</string>
     <string name="settings_stream_badge_position_title">Badge position</string>
     <string name="settings_stream_badge_position_description">Choose whether Fusion and size badges appear above or below stream cards.</string>
@@ -2004,6 +2006,14 @@
     <string name="verdict_probe_blocked_not_cached">Cannot verify: this debrid source is not confirmed as cached.</string>
     <string name="verdict_ambiguous_spanish_notice">There are %1$d Spanish tracks without a region tag. One is likely Latino and the other Castellano, but the file does not label which; the player will not switch tracks.</string>
     <string name="verdict_group_stat">Group %1$s: %2$d of %3$d checks with Latino</string>
+    <string name="verdict_alternates_title">Same file in other addons</string>
+    <string name="verdict_reason_timeout">The file did not respond in time. Try again later.</string>
+    <string name="verdict_reason_http_error">The server rejected the read request (error %1$d).</string>
+    <string name="verdict_reason_not_media">The link did not return a video (it may be an addon notice).</string>
+    <string name="verdict_reason_no_tracks_in_header">The file does not list its tracks near the start; it could not be read without downloading.</string>
+    <string name="verdict_reason_hls_no_audio">The HLS playlist does not declare audio tracks.</string>
+    <string name="verdict_reason_parse_error">Could not parse the file header.</string>
+    <string name="verdict_reason_no_playable_url">No playable link is ready to read (it may not be cached).</string>
     <string name="verdict_wrong_prompt">What audio does this release actually have?</string>
     <string name="verdict_wrong_not_latino">Not Latino</string>
     <string name="verdict_wrong_is_latino">Yes, it is Latino</string>

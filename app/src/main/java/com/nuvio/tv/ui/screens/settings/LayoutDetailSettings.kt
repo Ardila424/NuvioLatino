@@ -172,6 +172,7 @@ internal fun LayoutStreamsSection(
     onConfigureBadges: () -> Unit,
     onShowInPlayerChange: (Boolean) -> Unit,
     onPlayerBadgeSourceSelected: (String) -> Unit,
+    onGroupDuplicateStreamsChange: (Boolean) -> Unit = {},
     configureBadgesFocusRequester: FocusRequester
 ) {
     var showPositionDialog by rememberSaveable { mutableStateOf(false) }
@@ -217,6 +218,12 @@ internal fun LayoutStreamsSection(
         subtitle = stringResource(R.string.settings_stream_addon_logo_description),
         checked = streamBadgeUiState.showAddonLogo,
         onToggle = { onShowAddonLogoChange(!streamBadgeUiState.showAddonLogo) }
+    )
+    SettingsToggleRow(
+        title = stringResource(R.string.settings_stream_group_duplicates_title),
+        subtitle = stringResource(R.string.settings_stream_group_duplicates_description),
+        checked = streamBadgeUiState.groupDuplicateStreams,
+        onToggle = { onGroupDuplicateStreamsChange(!streamBadgeUiState.groupDuplicateStreams) }
     )
 
     if (showPlayerBadgesDialog) {

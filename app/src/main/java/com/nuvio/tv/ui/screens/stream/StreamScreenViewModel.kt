@@ -59,6 +59,8 @@ import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.enabledAddons
+import com.nuvio.tv.ui.components.StreamDisplayBadges
+import com.nuvio.tv.ui.components.displayBadges
 import com.nuvio.tv.ui.components.hasVerifiedLatinoBadge
 import com.nuvio.tv.ui.screens.player.LatinoAudioHints
 import com.nuvio.tv.domain.model.flattenInSearchOrder
@@ -182,6 +184,12 @@ class StreamScreenViewModel @Inject constructor(
     private val inheritedPackKeys = ConcurrentHashMap.newKeySet<String>()
     private var previousEpisodeReleaseGroup: String? = null
     private var previousEpisodeInfoHash: String? = null
+    @Volatile
+    private var groupDuplicatesEnabled: Boolean = true
+    @Volatile
+    private var lastUngroupedFilteredCount: Int = 0
+    @Volatile
+    private var lastDisplayedGroups: List<StreamGroup> = emptyList()
 
     @Volatile
     private var latinoFeaturesEnabled: Boolean = AppLanguage.isSpanish()
@@ -339,21 +347,30 @@ class StreamScreenViewModel @Inject constructor(
                             )
                         }
                         val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
-                        val fullFiltered = computeFilteredStreams(
-                            updatedAllStreams,
-                            state.selectedAddonFilter,
-                            state.selectedQuickFilter,
-                            state.selectedSortMode
+                        val fullGrouped = computeGroupedDisplay(
+                            allStreams = updatedAllStreams,
+                            addonFilter = state.selectedAddonFilter,
+                            quickFilter = state.selectedQuickFilter,
+                            sortMode = state.selectedSortMode
                         )
-                        streamFilterFullList = fullFiltered
+                        lastUngroupedFilteredCount = fullGrouped.ungroupedCount
+                        lastDisplayedGroups = fullGrouped.groups
+                        streamFilterFullList = fullGrouped.primaries
                         val pageEnd = state.filteredStreams.size
-                            .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
-                            .coerceAtMost(fullFiltered.size)
+                            .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullGrouped.primaries.size))
+                            .coerceAtMost(fullGrouped.primaries.size)
                         state.copy(
                             addonStreams = updatedAddonStreams,
                             allStreams = updatedAllStreams,
-                            filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
-                                else fullFiltered.subList(0, pageEnd)
+                            displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                                prevMap = state.displayBadgesByKey,
+                                prevStreams = state.allStreams,
+                                updatedAllStreams = updatedAllStreams,
+                                groups = fullGrouped.groups
+                            ),
+                            filteredStreams = if (pageEnd >= fullGrouped.primaries.size) fullGrouped.primaries
+                                else fullGrouped.primaries.subList(0, pageEnd),
+                            duplicateAlternatesByPrimaryKey = fullGrouped.alternatesByKey
                         )
                     }
                 }
@@ -378,21 +395,30 @@ class StreamScreenViewModel @Inject constructor(
                 .map { group -> group.copy(streams = annotateSameSourceBadges(group.streams)) }
             val updatedAllStreams = badgedAddons.flatMap { it.streams }
             updateUiStateIfChanged { state ->
-                val fullFiltered = computeFilteredStreams(
-                    updatedAllStreams,
-                    state.selectedAddonFilter,
-                    state.selectedQuickFilter,
-                    state.selectedSortMode
+                val fullGrouped = computeGroupedDisplay(
+                    allStreams = updatedAllStreams,
+                    addonFilter = state.selectedAddonFilter,
+                    quickFilter = state.selectedQuickFilter,
+                    sortMode = state.selectedSortMode
                 )
-                streamFilterFullList = fullFiltered
+                lastUngroupedFilteredCount = fullGrouped.ungroupedCount
+                lastDisplayedGroups = fullGrouped.groups
+                streamFilterFullList = fullGrouped.primaries
                 val pageEnd = state.filteredStreams.size
-                    .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
-                    .coerceAtMost(fullFiltered.size)
+                    .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullGrouped.primaries.size))
+                    .coerceAtMost(fullGrouped.primaries.size)
                 state.copy(
                     addonStreams = badgedAddons,
                     allStreams = updatedAllStreams,
-                    filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
-                        else fullFiltered.subList(0, pageEnd)
+                    displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                        prevMap = state.displayBadgesByKey,
+                        prevStreams = state.allStreams,
+                        updatedAllStreams = updatedAllStreams,
+                        groups = fullGrouped.groups
+                    ),
+                    filteredStreams = if (pageEnd >= fullGrouped.primaries.size) fullGrouped.primaries
+                        else fullGrouped.primaries.subList(0, pageEnd),
+                    duplicateAlternatesByPrimaryKey = fullGrouped.alternatesByKey
                 )
             }
             scheduleInvariantsAndChipCounts()
@@ -698,7 +724,8 @@ class StreamScreenViewModel @Inject constructor(
     }
 
     fun explainVerdict(stream: Stream) {
-        if (!latinoFeaturesEnabled) return
+        val hasAlternates = !_uiState.value.duplicateAlternatesByPrimaryKey[stream.badgeMergeKey()].isNullOrEmpty()
+        if (!latinoFeaturesEnabled && !hasAlternates) return
         viewModelScope.launch {
             val cached = streamAudioProbeService.cachedProbeResult(stream)
             val inherited = if (cached == null) {
@@ -714,7 +741,8 @@ class StreamScreenViewModel @Inject constructor(
                 cached = cached,
                 inherited = inherited,
                 latinTitles = latinAlternativeTitles,
-                groupStats = stats
+                groupStats = stats,
+                inconclusiveReason = streamAudioProbeService.lastInconclusiveReason(stream)
             )
             updateUiStateIfChanged {
                 it.copy(
@@ -780,7 +808,8 @@ class StreamScreenViewModel @Inject constructor(
                         cached = refreshedCached,
                         inherited = refreshedInherited,
                         latinTitles = latinAlternativeTitles,
-                        groupStats = stats
+                        groupStats = stats,
+                        inconclusiveReason = streamAudioProbeService.lastInconclusiveReason(stream)
                     )
                     updateUiStateIfChanged {
                         it.copy(
@@ -971,21 +1000,32 @@ class StreamScreenViewModel @Inject constructor(
                 state.selectedAddonFilter,
                 state.selectedQuickFilter
             )
-            // Badges arrive one by one while the user is browsing: keep the
-            // visible order stable and append newly matching rows at the end so
-            // focus never jumps under the user.
-            val visibleKeys = state.filteredStreams.mapTo(HashSet()) { it.badgeMergeKey() }
-            val byKey = fullFiltered.associateBy { it.badgeMergeKey() }
-            val stableOrder = state.filteredStreams.mapNotNull { byKey[it.badgeMergeKey()] } +
-                fullFiltered.filter { it.badgeMergeKey() !in visibleKeys }
-            streamFilterFullList = stableOrder
+            val groupedAll = if (groupDuplicatesEnabled) {
+                StreamDuplicateGrouper.group(fullFiltered)
+            } else {
+                fullFiltered.map { StreamGroup(primary = it, alternates = emptyList()) }
+            }
+            val stableGroups = stabilizeGroupOrder(state.filteredStreams, groupedAll)
+            lastUngroupedFilteredCount = fullFiltered.size
+            lastDisplayedGroups = stableGroups
+            val stablePrimaries = stableGroups.map { it.primary }
+            streamFilterFullList = stablePrimaries
             val pageEnd = state.filteredStreams.size
-                .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(stableOrder.size))
-                .coerceAtMost(stableOrder.size)
+                .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(stablePrimaries.size))
+                .coerceAtMost(stablePrimaries.size)
             state.copy(
                 addonStreams = updatedAddonStreams,
                 allStreams = updatedAllStreams,
-                filteredStreams = stableOrder.take(pageEnd)
+                displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                    prevMap = state.displayBadgesByKey,
+                    prevStreams = state.allStreams,
+                    updatedAllStreams = updatedAllStreams,
+                    groups = stableGroups
+                ),
+                filteredStreams = stablePrimaries.take(pageEnd),
+                duplicateAlternatesByPrimaryKey = groupedAll
+                    .filter { it.alternates.isNotEmpty() }
+                    .associate { it.primary.badgeMergeKey() to it.alternates }
             )
         }
         scheduleInvariantsAndChipCounts()
@@ -1029,6 +1069,17 @@ class StreamScreenViewModel @Inject constructor(
                     directAutoPlayMessage = null
                 )
             }
+        }
+        viewModelScope.launch {
+            streamBadgeSettings
+                .map { it.groupDuplicateStreams }
+                .distinctUntilChanged()
+                .collectLatest { enabled ->
+                    if (groupDuplicatesEnabled != enabled) {
+                        groupDuplicatesEnabled = enabled
+                        reapplyCurrentFilterAndGrouping()
+                    }
+                }
         }
         loadMissingMetaDetailsIfNeeded()
         loadStreams()
@@ -1476,19 +1527,21 @@ class StreamScreenViewModel @Inject constructor(
                 val currentFilter = _uiState.value.selectedAddonFilter?.takeIf { it in availableAddons }
                 val currentQuickFilter = _uiState.value.selectedQuickFilter
                 val currentSortMode = _uiState.value.selectedSortMode
-                val fullFiltered = computeFilteredStreams(
-                    allStreams,
-                    currentFilter,
-                    currentQuickFilter,
-                    currentSortMode
+                val groupedDisplay = computeGroupedDisplay(
+                    allStreams = allStreams,
+                    addonFilter = currentFilter,
+                    quickFilter = currentQuickFilter,
+                    sortMode = currentSortMode
                 )
-                streamFilterFullList = fullFiltered
+                lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+                lastDisplayedGroups = groupedDisplay.groups
+                streamFilterFullList = groupedDisplay.primaries
                 val currentPageSize = _uiState.value.filteredStreams.size
                 val isFirstLoad = currentPageSize == 0
-                val paginatedStreams = if (isFirstLoad && fullFiltered.size > STREAM_FILTER_PAGE_SIZE) {
-                    fullFiltered.subList(0, STREAM_FILTER_PAGE_SIZE)
+                val paginatedStreams = if (isFirstLoad && groupedDisplay.primaries.size > STREAM_FILTER_PAGE_SIZE) {
+                    groupedDisplay.primaries.subList(0, STREAM_FILTER_PAGE_SIZE)
                 } else {
-                    fullFiltered
+                    groupedDisplay.primaries
                 }
 
                 updateUiStateIfChanged {
@@ -1496,7 +1549,14 @@ class StreamScreenViewModel @Inject constructor(
                         isLoading = false,
                         addonStreams = mergedAddonStreams,
                         allStreams = allStreams,
+                        displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                            prevMap = it.displayBadgesByKey,
+                            prevStreams = it.allStreams,
+                            updatedAllStreams = allStreams,
+                            groups = groupedDisplay.groups
+                        ),
                         filteredStreams = paginatedStreams,
+                        duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey,
                         selectedAddonFilter = currentFilter,
                         availableAddons = availableAddons,
                         sourceChips = mergeSourceChipStatuses(
@@ -1591,21 +1651,30 @@ class StreamScreenViewModel @Inject constructor(
                                 val updatedAllStreams = updatedGroups.flatMap { addonStreams ->
                                     addonStreams.streams
                                 }
-                                val fullFiltered = computeFilteredStreams(
-                                    updatedAllStreams,
-                                    state.selectedAddonFilter,
-                                    state.selectedQuickFilter,
-                                    state.selectedSortMode
+                                val groupedDisplay = computeGroupedDisplay(
+                                    allStreams = updatedAllStreams,
+                                    addonFilter = state.selectedAddonFilter,
+                                    quickFilter = state.selectedQuickFilter,
+                                    sortMode = state.selectedSortMode
                                 )
-                                streamFilterFullList = fullFiltered
+                                lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+                                lastDisplayedGroups = groupedDisplay.groups
+                                streamFilterFullList = groupedDisplay.primaries
                                 val pageEnd = state.filteredStreams.size
-                                    .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
-                                    .coerceAtMost(fullFiltered.size)
+                                    .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(groupedDisplay.primaries.size))
+                                    .coerceAtMost(groupedDisplay.primaries.size)
                                 state.copy(
                                     addonStreams = updatedGroups,
                                     allStreams = updatedAllStreams,
-                                    filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
-                                        else fullFiltered.subList(0, pageEnd)
+                                    displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                                        prevMap = state.displayBadgesByKey,
+                                        prevStreams = state.allStreams,
+                                        updatedAllStreams = updatedAllStreams,
+                                        groups = groupedDisplay.groups
+                                    ),
+                                    filteredStreams = if (pageEnd >= groupedDisplay.primaries.size) groupedDisplay.primaries
+                                        else groupedDisplay.primaries.subList(0, pageEnd),
+                                    duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
                                 )
                             }
                         }
@@ -2114,12 +2183,29 @@ class StreamScreenViewModel @Inject constructor(
                 unplayable::played, availableFirst, unplayable::sibling)
             if (groups == state.addonStreams) return@updateUiStateIfChanged state
             val allStreams = groups.flattenInSearchOrder()
-            val fullFiltered = computeFilteredStreams(allStreams, state.selectedAddonFilter, state.selectedQuickFilter, state.selectedSortMode)
-            streamFilterFullList = fullFiltered
-            val pageEnd = state.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
-                .coerceAtMost(fullFiltered.size)
-            state.copy(addonStreams = groups, allStreams = allStreams,
-                filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered else fullFiltered.subList(0, pageEnd))
+            val groupedDisplay = computeGroupedDisplay(
+                allStreams = allStreams,
+                addonFilter = state.selectedAddonFilter,
+                quickFilter = state.selectedQuickFilter,
+                sortMode = state.selectedSortMode
+            )
+            lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+            lastDisplayedGroups = groupedDisplay.groups
+            streamFilterFullList = groupedDisplay.primaries
+            val pageEnd = state.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(groupedDisplay.primaries.size))
+                .coerceAtMost(groupedDisplay.primaries.size)
+            state.copy(
+                addonStreams = groups,
+                allStreams = allStreams,
+                displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                    prevMap = state.displayBadgesByKey,
+                    prevStreams = state.allStreams,
+                    updatedAllStreams = allStreams,
+                    groups = groupedDisplay.groups
+                ),
+                filteredStreams = if (pageEnd >= groupedDisplay.primaries.size) groupedDisplay.primaries else groupedDisplay.primaries.subList(0, pageEnd),
+                duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
+            )
         }
         scheduleInvariantsAndChipCounts()
     }
@@ -2138,17 +2224,28 @@ class StreamScreenViewModel @Inject constructor(
         }
 
         streamFilterJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            val fullFiltered = computeFilteredStreams(streams, addonName, currentQuick, currentSort)
+            val groupedDisplay = computeGroupedDisplay(streams, addonName, currentQuick, currentSort)
             ensureActive()
-            streamFilterFullList = fullFiltered
-            val paginatedStreams = if (fullFiltered.size > STREAM_FILTER_PAGE_SIZE) {
-                fullFiltered.subList(0, STREAM_FILTER_PAGE_SIZE)
+            lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+            lastDisplayedGroups = groupedDisplay.groups
+            streamFilterFullList = groupedDisplay.primaries
+            val paginatedStreams = if (groupedDisplay.primaries.size > STREAM_FILTER_PAGE_SIZE) {
+                groupedDisplay.primaries.subList(0, STREAM_FILTER_PAGE_SIZE)
             } else {
-                fullFiltered
+                groupedDisplay.primaries
             }
             updateUiStateIfChanged { state ->
                 if (state.selectedAddonFilter == addonName && state.selectedQuickFilter == currentQuick) {
-                    state.copy(filteredStreams = paginatedStreams)
+                    state.copy(
+                        filteredStreams = paginatedStreams,
+                        displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                            prevMap = state.displayBadgesByKey,
+                            prevStreams = state.allStreams,
+                            updatedAllStreams = state.allStreams,
+                            groups = groupedDisplay.groups
+                        ),
+                        duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
+                    )
                 } else {
                     state
                 }
@@ -2175,17 +2272,28 @@ class StreamScreenViewModel @Inject constructor(
         }
 
         streamFilterJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            val fullFiltered = computeFilteredStreams(streams, currentAddon, nextFilter, currentSort)
+            val groupedDisplay = computeGroupedDisplay(streams, currentAddon, nextFilter, currentSort)
             ensureActive()
-            streamFilterFullList = fullFiltered
-            val paginatedStreams = if (fullFiltered.size > STREAM_FILTER_PAGE_SIZE) {
-                fullFiltered.subList(0, STREAM_FILTER_PAGE_SIZE)
+            lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+            lastDisplayedGroups = groupedDisplay.groups
+            streamFilterFullList = groupedDisplay.primaries
+            val paginatedStreams = if (groupedDisplay.primaries.size > STREAM_FILTER_PAGE_SIZE) {
+                groupedDisplay.primaries.subList(0, STREAM_FILTER_PAGE_SIZE)
             } else {
-                fullFiltered
+                groupedDisplay.primaries
             }
             updateUiStateIfChanged { state ->
                 if (state.selectedQuickFilter == nextFilter && state.selectedAddonFilter == currentAddon) {
-                    state.copy(filteredStreams = paginatedStreams)
+                    state.copy(
+                        filteredStreams = paginatedStreams,
+                        displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                            prevMap = state.displayBadgesByKey,
+                            prevStreams = state.allStreams,
+                            updatedAllStreams = state.allStreams,
+                            groups = groupedDisplay.groups
+                        ),
+                        duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
+                    )
                 } else {
                     state
                 }
@@ -2204,6 +2312,123 @@ class StreamScreenViewModel @Inject constructor(
         quickFilter = quickFilter,
         latinAlternativeTitles = latinAlternativeTitles
     )
+
+    private data class GroupedDisplayResult(
+        val ungroupedCount: Int,
+        val groups: List<StreamGroup>,
+        val primaries: List<Stream>,
+        val alternatesByKey: Map<String, List<Stream>>
+    )
+
+    private fun computeGroupedDisplay(
+        allStreams: List<Stream>,
+        addonFilter: String?,
+        quickFilter: StreamQuickFilter,
+        sortMode: StreamSortMode = StreamSortMode.CALIDAD
+    ): GroupedDisplayResult {
+        val sorted = computeFilteredStreams(allStreams, addonFilter, quickFilter, sortMode)
+        val groups = if (groupDuplicatesEnabled) {
+            StreamDuplicateGrouper.group(sorted)
+        } else {
+            sorted.map { StreamGroup(primary = it, alternates = emptyList()) }
+        }
+        val primaries = groups.map { it.primary }
+        val alternatesByKey = groups
+            .filter { it.alternates.isNotEmpty() }
+            .associate { it.primary.badgeMergeKey() to it.alternates }
+        return GroupedDisplayResult(
+            ungroupedCount = sorted.size,
+            groups = groups,
+            primaries = primaries,
+            alternatesByKey = alternatesByKey
+        )
+    }
+
+    private fun stabilizeGroupOrder(
+        previousVisible: List<Stream>,
+        groupedAll: List<StreamGroup>
+    ): List<StreamGroup> {
+        if (previousVisible.isEmpty()) return groupedAll
+        val groupByMemberKey = HashMap<String, StreamGroup>(groupedAll.size * 2)
+        for (group in groupedAll) {
+            groupByMemberKey[group.primary.badgeMergeKey()] = group
+            for (alt in group.alternates) {
+                groupByMemberKey[alt.badgeMergeKey()] = group
+            }
+        }
+        val seenPrimaryKeys = HashSet<String>(groupedAll.size)
+        val ordered = ArrayList<StreamGroup>(groupedAll.size)
+        for (prev in previousVisible) {
+            val group = groupByMemberKey[prev.badgeMergeKey()] ?: continue
+            if (seenPrimaryKeys.add(group.primary.badgeMergeKey())) {
+                ordered += group
+            }
+        }
+        for (group in groupedAll) {
+            if (seenPrimaryKeys.add(group.primary.badgeMergeKey())) {
+                ordered += group
+            }
+        }
+        return ordered
+    }
+
+    private fun recomputeDisplayBadgesWithPrimaries(
+        prevMap: Map<String, List<StreamBadge>>,
+        prevStreams: List<Stream>,
+        updatedAllStreams: List<Stream>,
+        groups: List<StreamGroup>
+    ): Map<String, List<StreamBadge>> {
+        val base = StreamDisplayBadges.recompute(
+            prev = prevMap,
+            prevStreams = prevStreams,
+            streams = updatedAllStreams
+        )
+        if (groups.none { it.alternates.isNotEmpty() }) return base
+        val merged = HashMap(base)
+        for (group in groups) {
+            if (group.alternates.isNotEmpty()) {
+                merged[group.primary.badgeMergeKey()] = group.primary.displayBadges(showLatinoBadges = true)
+            }
+        }
+        return merged
+    }
+
+    private fun reapplyCurrentFilterAndGrouping() {
+        val state = _uiState.value
+        val streams = state.allStreams
+        if (streams.isEmpty()) return
+        streamFilterJob?.cancel()
+        streamFilterJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val groupedDisplay = computeGroupedDisplay(
+                streams,
+                state.selectedAddonFilter,
+                state.selectedQuickFilter,
+                state.selectedSortMode
+            )
+            ensureActive()
+            lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+            lastDisplayedGroups = groupedDisplay.groups
+            streamFilterFullList = groupedDisplay.primaries
+            val paginated = if (groupedDisplay.primaries.size > STREAM_FILTER_PAGE_SIZE) {
+                groupedDisplay.primaries.subList(0, STREAM_FILTER_PAGE_SIZE)
+            } else {
+                groupedDisplay.primaries
+            }
+            updateUiStateIfChanged { current ->
+                current.copy(
+                    filteredStreams = paginated,
+                    displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                        prevMap = current.displayBadgesByKey,
+                        prevStreams = current.allStreams,
+                        updatedAllStreams = current.allStreams,
+                        groups = groupedDisplay.groups
+                    ),
+                    duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
+                )
+            }
+            scheduleInvariantsAndChipCounts()
+        }
+    }
 
     private fun computeFilteredStreams(
         allStreams: List<Stream>,
@@ -2232,7 +2457,8 @@ class StreamScreenViewModel @Inject constructor(
             val latinoChip = allStreams.count { it.hasVerifiedLatinoBadge() }
             val latinoCards = StreamScreenInvariants.countDisplayedLatinoCards(
                 allStreams = allStreams,
-                latinoEnabled = latinoFeaturesEnabled
+                latinoEnabled = latinoFeaturesEnabled,
+                precomputedBadgesByKey = state.displayBadgesByKey
             )
             val spanishCount = allStreams.count { NativeStreamBadgeDetector.isSpanishOrLatino(it) }
             val remuxCount = allStreams.count { NativeStreamBadgeDetector.isRemux(it) }
@@ -2262,8 +2488,12 @@ class StreamScreenViewModel @Inject constructor(
                     allStreams = allStreams,
                     filteredForLatino = filteredForLatino,
                     latinoChipCount = latinoChip,
-                    latinoEnabled = latinoFeaturesEnabled
+                    latinoEnabled = latinoFeaturesEnabled,
+                    displayBadgesByKey = state.displayBadgesByKey
                 )
+            ) + StreamScreenInvariants.checkGrouping(
+                ungroupedCount = lastUngroupedFilteredCount,
+                groups = lastDisplayedGroups
             )
             violations.forEach { violation ->
                 NuvioEvents.emit(
@@ -2339,22 +2569,33 @@ class StreamScreenViewModel @Inject constructor(
 
         streamFilterJob?.cancel()
         streamFilterJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            val full = computeFilteredStreams(
+            val groupedDisplay = computeGroupedDisplay(
                 streams,
                 state.selectedAddonFilter,
                 state.selectedQuickFilter,
                 mode
             )
             ensureActive()
-            streamFilterFullList = full
-            val paginated = if (full.size > STREAM_FILTER_PAGE_SIZE) {
-                full.subList(0, STREAM_FILTER_PAGE_SIZE)
+            lastUngroupedFilteredCount = groupedDisplay.ungroupedCount
+            lastDisplayedGroups = groupedDisplay.groups
+            streamFilterFullList = groupedDisplay.primaries
+            val paginated = if (groupedDisplay.primaries.size > STREAM_FILTER_PAGE_SIZE) {
+                groupedDisplay.primaries.subList(0, STREAM_FILTER_PAGE_SIZE)
             } else {
-                full
+                groupedDisplay.primaries
             }
             updateUiStateIfChanged { current ->
                 if (current.selectedSortMode == mode) {
-                    current.copy(filteredStreams = paginated)
+                    current.copy(
+                        filteredStreams = paginated,
+                        displayBadgesByKey = recomputeDisplayBadgesWithPrimaries(
+                            prevMap = current.displayBadgesByKey,
+                            prevStreams = current.allStreams,
+                            updatedAllStreams = current.allStreams,
+                            groups = groupedDisplay.groups
+                        ),
+                        duplicateAlternatesByPrimaryKey = groupedDisplay.alternatesByKey
+                    )
                 } else {
                     current
                 }

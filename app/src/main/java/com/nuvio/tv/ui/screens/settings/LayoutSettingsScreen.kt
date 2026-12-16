@@ -194,6 +194,7 @@ private fun LayoutSectionContent(
             onConfigureBadges = viewModel::startStreamBadgeQrMode,
             onShowInPlayerChange = viewModel::setShowBadgesInPlayer,
             onPlayerBadgeSourceSelected = viewModel::setPlayerBadgeSource,
+            onGroupDuplicateStreamsChange = viewModel::setGroupDuplicateStreams,
             configureBadgesFocusRequester = streamBadgeQrFocusRequester
         )
     }
