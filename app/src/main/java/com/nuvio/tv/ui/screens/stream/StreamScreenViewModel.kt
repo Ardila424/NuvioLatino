@@ -2229,11 +2229,16 @@ class StreamScreenViewModel @Inject constructor(
                 "remux" to remuxCount,
                 "filter" to state.selectedQuickFilter.name
             )
-            val filteredForLatino = if (
-                state.selectedAddonFilter == null &&
-                state.selectedQuickFilter == StreamQuickFilter.LATINO_VERIFIED
-            ) {
-                streamFilterFullList
+            // Recompute the Latino filter on the same snapshot instead of reading streamFilterFullList:
+            // that list is rebuilt asynchronously after a chip press, so reading it here raced and
+            // reported false "filter_vs_chip" violations (filtered=674 chip=66 on the TV).
+            val filteredForLatino = if (latinoFeaturesEnabled) {
+                StreamListComputer.filterStreamsByQuickFilter(
+                    allStreams = allStreams,
+                    addonFilter = null,
+                    quickFilter = StreamQuickFilter.LATINO_VERIFIED,
+                    latinAlternativeTitles = latinAlternativeTitles
+                )
             } else {
                 null
             }

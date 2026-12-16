@@ -375,6 +375,26 @@ class NativeStreamBadgeDetectorTest {
         assertFalse(NativeStreamBadgeDetector.hasUncachedDebridMarker(cachedComet))
     }
 
+    @Test
+    fun `detects IMAX badge after REMUX and avoids substring false positives`() {
+        val imaxRemux = createStream(filename = "Movie.2024.IMAX.2160p.REMUX.mkv")
+        val names = NativeStreamBadgeDetector.detectBadges(imaxRemux).map { it.name }
+        val remuxIndex = names.indexOf("💎 REMUX")
+        val imaxIndex = names.indexOf("IMAX")
+        val fourKIndex = names.indexOf("4K")
+        assertTrue("Expected REMUX badge", remuxIndex >= 0)
+        assertTrue("Expected IMAX badge", imaxIndex >= 0)
+        assertTrue("IMAX must follow REMUX", imaxIndex > remuxIndex)
+        assertTrue("IMAX must precede 4K resolution badge", fourKIndex < 0 || imaxIndex < fourKIndex)
+
+        val maximum = createStream(filename = "Maximum.2024.1080p.WEB-DL.mkv")
+        val imaxine = createStream(filename = "Imaxine.2024.1080p.WEB-DL.mkv")
+        assertFalse(NativeStreamBadgeDetector.isImax(maximum))
+        assertFalse(NativeStreamBadgeDetector.isImax(imaxine))
+        assertFalse(NativeStreamBadgeDetector.detectBadges(maximum).any { it.name == "IMAX" })
+        assertFalse(NativeStreamBadgeDetector.detectBadges(imaxine).any { it.name == "IMAX" })
+    }
+
     private fun createStream(
         filename: String,
         videoSize: Long? = null,

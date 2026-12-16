@@ -264,6 +264,7 @@ private fun compactBadgePriority(badge: StreamBadge): Int = when {
     badge.tagStyle == "tech-hdr" -> 4
     badge.tagStyle == "tech-atmos" -> 5
     badge.name.contains("REMUX") -> 6
+    badge.tagStyle == "tech-imax" || badge.name.equals("IMAX", ignoreCase = true) -> 6
     badge.tagStyle == "tech-dts" -> 7
     badge.tagStyle == "tech-audio" -> 8
     badge.tagStyle == "tech-size" -> 9
@@ -280,6 +281,7 @@ internal fun compactBadgeLabel(badge: StreamBadge): String = when {
     badge.name == "🇲🇽 LATINO" -> "LATINO ?"
     badge.name.startsWith("🚫 Sin Latino") -> "SIN LATINO"
     badge.name.contains("REMUX") -> "REMUX"
+    badge.tagStyle == "tech-imax" || badge.name.equals("IMAX", ignoreCase = true) -> "IMAX"
     badge.name.contains("CASTELLANO") -> "ESPAÑOL"
     badge.name.contains("MULTI") -> "MULTI"
     else -> badge.name
@@ -297,6 +299,8 @@ private fun compactBadgeColors(badge: StreamBadge): Triple<Color, Color, Color> 
     badge.name == "🇲🇽 LATINO" -> Triple(Color.Transparent, Color(0xFFF59E0B), Color(0xFFF59E0B))
     badge.name.startsWith("🚫 Sin Latino") -> Triple(Color.Transparent, Color(0xFF9CA3AF), Color(0xFF4B5563))
     badge.name.contains("REMUX") -> Triple(Color(0xFF6D28D9), Color.White, Color(0xFF8B5CF6))
+    badge.tagStyle == "tech-imax" || badge.name.equals("IMAX", ignoreCase = true) ->
+        Triple(Color(0xFF0A6CFF), Color.White, Color(0xFF60A5FA))
     badge.name.contains("CASTELLANO") -> Triple(Color(0xFFB45309), Color.White, Color(0xFFF59E0B))
     badge.name.contains("MULTI") -> Triple(Color(0xFF1D4ED8), Color.White, Color(0xFF3B82F6))
     badge.tagStyle == "tech-4k" || badge.tagStyle == "tech-dv" ->

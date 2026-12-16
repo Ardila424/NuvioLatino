@@ -13,7 +13,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -39,7 +41,32 @@ import com.nuvio.tv.ui.theme.NuvioTheme
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
+
+/**
+ * Counts for [LATINO_VERIFIED, SPANISH, REMUX, UHD_4K, probed]. "probed" only covers streams whose
+ * file was actually read, so the Latino chip does not imply every source was checked.
+ */
+internal fun computeQuickFilterCounts(streams: List<Stream>): List<Int> {
+    var verifiedLatino = 0
+    var spanish = 0
+    var remux = 0
+    var uhd = 0
+    var probed = 0
+    for (stream in streams) {
+        if (stream.hasVerifiedLatinoBadge()) verifiedLatino++
+        if (NativeStreamBadgeDetector.isSpanishOrLatino(stream)) spanish++
+        if (NativeStreamBadgeDetector.isRemux(stream)) remux++
+        if (NativeStreamBadgeDetector.is4K(stream)) uhd++
+        if (stream.badges.any {
+                (it.name.contains("LATINO (Verificado)") && it.tagStyle != "latino-name") ||
+                    it.name.startsWith("🚫 Sin Latino")
+            }
+        ) probed++
+    }
+    return listOf(verifiedLatino, spanish, remux, uhd, probed)
+}
 
 data class QuickFilterOption(
     val filter: StreamQuickFilter,
@@ -64,34 +91,22 @@ fun QuickFilterChips(
         mutableStateOf(List(5) { 0 })
     }
 
-    LaunchedEffect(allStreams) {
-        if (allStreams.isEmpty()) {
-            filterCounts = List(5) { 0 }
-            return@LaunchedEffect
-        }
-        // Coalesce the burst of list updates that arrives while probes land:
-        // recomputing on every badge change caused the chips to flicker.
-        delay(250)
-        val counts = withContext(Dispatchers.Default) {
-            val verifiedLatino = allStreams.count { it.hasVerifiedLatinoBadge() }
-            // "Solo Latino" only covers streams that were actually probed, which
-            // today is the top REMUX batch. Show the denominator so the chip does
-            // not imply that every source in the list was checked.
-            val probed = allStreams.count { stream ->
-                stream.badges.any {
-                    (it.name.contains("LATINO (Verificado)") && it.tagStyle != "latino-name") ||
-                        it.name.startsWith("🚫 Sin Latino")
+    // Addons and probe badges update the list in bursts (hundreds of streams on a slow TV CPU).
+    // Restarting the count on every change (LaunchedEffect(allStreams)) cancelled each pass before
+    // it finished, so the chips stayed at 0 until the list stopped changing. Instead, let every pass
+    // finish and always continue with the latest list (conflate), throttled to ~4 updates/s.
+    val latestStreams by rememberUpdatedState(allStreams)
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestStreams }
+            .conflate()
+            .collect { streams ->
+                if (streams.isEmpty()) {
+                    filterCounts = List(5) { 0 }
+                    return@collect
                 }
+                filterCounts = withContext(Dispatchers.Default) { computeQuickFilterCounts(streams) }
+                delay(250)
             }
-            listOf(
-                verifiedLatino,
-                allStreams.count { NativeStreamBadgeDetector.isSpanishOrLatino(it) },
-                allStreams.count { NativeStreamBadgeDetector.isRemux(it) },
-                allStreams.count { NativeStreamBadgeDetector.is4K(it) },
-                probed
-            )
-        }
-        filterCounts = counts
     }
 
     val options = remember(allStreams.size, filterCounts, showLatinoFilters) {

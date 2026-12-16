@@ -51,7 +51,6 @@ internal object LatinoStreamRanker {
         }
     }
 
-    private val IMAX_REGEX = Regex("""(?i)(^|[^a-z0-9])imax([^a-z0-9]|$)""")
     private val DV_REGEX = Regex("""(?i)(^|[^a-z0-9])dv([^a-z0-9]|$)""")
 
     fun isVerifiedLatino(stream: Stream): Boolean =
@@ -146,14 +145,7 @@ internal object LatinoStreamRanker {
         )
     }
 
-    fun isImax(stream: Stream): Boolean = listOfNotNull(
-        stream.name,
-        stream.title,
-        stream.description,
-        stream.behaviorHints?.filename,
-        stream.clientResolve?.filename,
-        stream.clientResolve?.torrentName
-    ).any { IMAX_REGEX.containsMatchIn(it) }
+    fun isImax(stream: Stream): Boolean = NativeStreamBadgeDetector.isImax(stream)
 
     fun qualitySortKey(stream: Stream): QualitySortKey {
         val text = contentText(stream)

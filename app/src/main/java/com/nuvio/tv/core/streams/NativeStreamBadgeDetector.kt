@@ -17,6 +17,10 @@ object NativeStreamBadgeDetector {
         """(?i)(^|[^a-z0-9])(remux|bdremux|uhd[ ._-]?remux)([^a-z0-9]|$)"""
     )
 
+    private val IMAX_REGEX = Regex(
+        """(?i)(^|[^a-z0-9])imax([^a-z0-9]|$)"""
+    )
+
     private val LATINO_REGEX = Regex(
         """(?i)(^|[^a-z0-9])(latino|latinos|latin|lat|es-419|es419|spa-lat|spalat|esp-lat|dual[ ._-]?latino|audio[ ._-]?latino|multi[ ._-]?lat)([^a-z0-9]|$)"""
     )
@@ -75,6 +79,16 @@ object NativeStreamBadgeDetector {
                 tagColor = "#6D28D9",
                 textColor = "#FFFFFF",
                 borderColor = "#8B5CF6"
+            )
+        }
+
+        if (isImax(stream)) {
+            badges += StreamBadge(
+                name = "IMAX",
+                tagStyle = "tech-imax",
+                tagColor = "#0A6CFF",
+                textColor = "#FFFFFF",
+                borderColor = "#60A5FA"
             )
         }
 
@@ -248,6 +262,15 @@ object NativeStreamBadgeDetector {
         if (parsedQuality?.contains("remux", ignoreCase = true) == true) return true
         return candidateTexts(stream).any { REMUX_REGEX.containsMatchIn(it) }
     }
+
+    fun isImax(stream: Stream): Boolean = listOfNotNull(
+        stream.name,
+        stream.title,
+        stream.description,
+        stream.behaviorHints?.filename,
+        stream.clientResolve?.filename,
+        stream.clientResolve?.torrentName
+    ).any { IMAX_REGEX.containsMatchIn(it) }
 
     fun isLatino(stream: Stream, latinTitles: List<String> = emptyList()): Boolean {
         if (stream.badges.any { it.name.startsWith("🚫 Sin Latino") }) return false
