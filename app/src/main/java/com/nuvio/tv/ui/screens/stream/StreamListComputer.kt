@@ -1,0 +1,91 @@
+package com.nuvio.tv.ui.screens.stream
+
+import com.nuvio.tv.core.latino.LatinoStreamRanker
+import com.nuvio.tv.core.streams.NativeStreamBadgeDetector
+import com.nuvio.tv.domain.model.Stream
+
+internal object StreamListComputer {
+
+    fun isStreamLatino(
+        stream: Stream,
+        latinAlternativeTitles: List<String> = emptyList()
+    ): Boolean {
+        if (LatinoStreamRanker.isVerifiedNoLatino(stream)) return false
+        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
+        return NativeStreamBadgeDetector.isLatino(stream, latinAlternativeTitles)
+    }
+
+    fun isStreamSpanishOrLatino(
+        stream: Stream,
+        latinAlternativeTitles: List<String> = emptyList()
+    ): Boolean {
+        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
+        return isStreamLatino(stream, latinAlternativeTitles) ||
+            NativeStreamBadgeDetector.isCastellano(stream)
+    }
+
+    fun filterStreamsByQuickFilter(
+        allStreams: List<Stream>,
+        addonFilter: String?,
+        quickFilter: StreamQuickFilter,
+        latinAlternativeTitles: List<String> = emptyList()
+    ): List<Stream> {
+        val byAddon = if (addonFilter == null) {
+            allStreams
+        } else {
+            allStreams.filter { it.addonName == addonFilter }
+        }
+
+        return when (quickFilter) {
+            StreamQuickFilter.ALL -> byAddon
+            StreamQuickFilter.LATINO_VERIFIED -> byAddon.filter {
+                LatinoStreamRanker.hasVerifiedLatinoBadge(it)
+            }
+            StreamQuickFilter.REMUX -> byAddon.filter { NativeStreamBadgeDetector.isRemux(it) }
+            StreamQuickFilter.SPANISH -> byAddon.filter {
+                isStreamSpanishOrLatino(it, latinAlternativeTitles)
+            }
+            StreamQuickFilter.UHD_4K -> byAddon.filter { NativeStreamBadgeDetector.is4K(it) }
+        }
+    }
+
+    fun computeFilteredStreams(
+        allStreams: List<Stream>,
+        addonFilter: String?,
+        quickFilter: StreamQuickFilter,
+        sortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
+        latinAlternativeTitles: List<String> = emptyList()
+    ): List<Stream> {
+        val filtered = filterStreamsByQuickFilter(
+            allStreams = allStreams,
+            addonFilter = addonFilter,
+            quickFilter = quickFilter,
+            latinAlternativeTitles = latinAlternativeTitles
+        )
+
+        if (filtered.size <= 1) return filtered
+
+        val attrMap = HashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
+        for (stream in filtered) {
+            attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)
+        }
+
+        val comparator: Comparator<Stream> = when (sortMode) {
+            StreamSortMode.MEJOR_CON_LATINO -> compareByDescending<Stream> {
+                attrMap[it]?.latinoScore ?: 0
+            }.thenByDescending { attrMap[it]?.qualityScore ?: 0 }
+                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+
+            StreamSortMode.CALIDAD -> compareByDescending<Stream> {
+                attrMap[it]?.qualityScore ?: 0
+            }.thenByDescending { attrMap[it]?.hdrScore ?: 0 }
+                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+
+            StreamSortMode.TAMANO -> compareByDescending<Stream> {
+                attrMap[it]?.sizeBytes ?: 0L
+            }
+        }
+
+        return filtered.sortedWith(comparator)
+    }
+}

@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.util.AppLanguage
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
@@ -654,6 +655,29 @@ private fun PlayerRuntimeController.applySelectedStreamState(
     val fileIdx = stream.getEffectiveFileIdx()
     currentStreamCacheKey = stream.getEffectiveInfoHash()?.lowercase()?.takeIf { fileIdx != null }?.let { hash ->
         "$hash:$fileIdx"
+    }
+    latinoHintVerifyJob?.cancel()
+    latinoHintVerifyJob = null
+    latinoAudioHintResolvedForCurrentMedia = false
+    userSelectedAudioTrackForCurrentMedia = false
+    pendingLatinoAudioHint = LatinoAudioHints.take(url)
+        ?: LatinoAudioHints.take(playbackRequest.url)
+    if (pendingLatinoAudioHint == null && AppLanguage.isSpanish()) {
+        val targetUrl = playbackRequest.url
+        scope.launch {
+            val cached = streamAudioProbeService?.cachedProbeResult(stream) ?: return@launch
+            val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return@launch
+            if (currentStreamUrl == targetUrl &&
+                pendingLatinoAudioHint == null &&
+                !latinoAudioHintResolvedForCurrentMedia
+            ) {
+                pendingLatinoAudioHint = hint
+                val tracks = _uiState.value.audioTracks
+                if (tracks.isNotEmpty()) {
+                    applyLatinoAudioHintIfNeeded(tracks)
+                }
+            }
+        }
     }
     parsingErrorProbeAttempted = false
     currentStreamBluray = null
@@ -1661,6 +1685,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
             val resolved = resolveDirectDebridStreamIfNeeded(stream, resolveSeason, resolveEpisode)
             debridResolveJob = null
             if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
+                registerLatinoAudioHintForStream(stream, resolved.getStreamUrl())
                 switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay, continuingSelection = true, autoSelection = autoSelection)
             } else if (resolved != null) {
                 switchToTorrentEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
@@ -1687,6 +1712,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
                 val resolved = resolveDirectDebridStreamIfNeeded(stream, resolveSeason, resolveEpisode)
                 if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
                     debridResolveJob = null
+                    registerLatinoAudioHintForStream(stream, resolved.getStreamUrl())
                     switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay, continuingSelection = true, autoSelection = autoSelection)
                 } else {
                     debridResolveJob = null
@@ -1760,6 +1786,11 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     subtitleDisabledByPersistedPreference = false
     subtitleAddonRestoredByPersistedPreference = false
     pendingRestoredAddonSubtitle = null
+    latinoHintVerifyJob?.cancel()
+    latinoHintVerifyJob = null
+    latinoAudioHintResolvedForCurrentMedia = false
+    userSelectedAudioTrackForCurrentMedia = false
+    pendingLatinoAudioHint = null
     hasRetriedCurrentStreamAfter416 = false
     resetErrorRetryState()
     currentVideoId = targetVideoId
@@ -1886,6 +1917,11 @@ private fun PlayerRuntimeController.switchToEpisodeStreamCommon(
     subtitleDisabledByPersistedPreference = false
     subtitleAddonRestoredByPersistedPreference = false
     pendingRestoredAddonSubtitle = null
+    latinoHintVerifyJob?.cancel()
+    latinoHintVerifyJob = null
+    latinoAudioHintResolvedForCurrentMedia = false
+    userSelectedAudioTrackForCurrentMedia = false
+    pendingLatinoAudioHint = null
     // Reset stream-state error flags for the new stream.
     hasRetriedCurrentStreamAfter416 = false
     hasRetriedCurrentStreamAfterUnexpectedNpe = false
@@ -2378,6 +2414,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         playbackEnded = false,
                     )
                 }
+                registerLatinoAudioHintForStream(selectedStream ?: streamToPlay, streamToPlay.getStreamUrl())
                 switchToEpisodeStream(
                     stream = streamToPlay,
                     forcedTargetVideo = nextVideo,
@@ -2540,6 +2577,17 @@ private fun PlayerRuntimeController.playNextCloudLibraryFile(
             }
         }
     }
+}
+
+private suspend fun PlayerRuntimeController.registerLatinoAudioHintForStream(
+    stream: Stream,
+    targetUrl: String?
+) {
+    if (!AppLanguage.isSpanish()) return
+    val url = targetUrl?.takeIf { it.isNotBlank() } ?: return
+    val cached = streamAudioProbeService?.cachedProbeResult(stream) ?: return
+    val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return
+    LatinoAudioHints.put(url, hint)
 }
 
 private fun List<AddonStreams>.withoutAddonsWhenContinuingPlugin(bingeGroup: String?): List<AddonStreams> {

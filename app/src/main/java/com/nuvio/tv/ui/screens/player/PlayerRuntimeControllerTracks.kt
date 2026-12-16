@@ -10,7 +10,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.Util
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.container.NalUnitUtil
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.player.FrameRateUtils
+import com.nuvio.tv.core.util.AppLanguage
 import com.nuvio.tv.data.local.AVAILABLE_SUBTITLE_LANGUAGES
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.domain.model.Subtitle
@@ -318,6 +320,7 @@ internal fun PlayerRuntimeController.updateAvailableTracks(tracks: Tracks) {
         audioTracks = audioTracks,
         subtitleTracks = subtitleTracks
     )
+    applyLatinoAudioHintIfNeeded(audioTracks)
     if (currentStreamHasVideoTrack) {
         maybeScheduleFirstFrameWatchdog()
     } else {
@@ -2095,4 +2098,109 @@ internal fun PlayerRuntimeController.applySubtitlePreferences(preferred: String,
 
         player.trackSelectionParameters = builder.build()
     }
+}
+
+internal fun PlayerRuntimeController.applyLatinoAudioHintIfNeeded(
+    audioTracks: List<TrackInfo>
+) {
+    if (latinoAudioHintResolvedForCurrentMedia) return
+    if (audioTracks.isEmpty()) return
+    val hint = pendingLatinoAudioHint ?: run {
+        latinoAudioHintResolvedForCurrentMedia = true
+        return
+    }
+    val engine = currentInternalPlayerEngine.name
+
+    fun skip(reason: String) {
+        latinoAudioHintResolvedForCurrentMedia = true
+        pendingLatinoAudioHint = null
+        NuvioEvents.emit(
+            "audio_hint_skipped",
+            "k" to hint.streamKey,
+            "engine" to engine,
+            "trackNumber" to hint.trackNumber,
+            "ordinal" to hint.ordinal,
+            "reason" to reason
+        )
+    }
+
+    if (!AppLanguage.isSpanish()) {
+        skip("latino_disabled")
+        return
+    }
+    val primaryPreferred = mpvPreferredAudioLanguages.firstOrNull()
+    if (primaryPreferred == null || !isSpanishAudioLanguageCode(primaryPreferred)) {
+        skip("preferred_lang_not_spanish")
+        return
+    }
+    if (userSelectedAudioTrackForCurrentMedia) {
+        skip("user_selected")
+        return
+    }
+    val savedAudio = persistedTrackPreference?.audio ?: loadedTrackPreference?.audio
+    if (savedAudio?.language != null && !isSpanishAudioLanguageCode(savedAudio.language)) {
+        skip("saved_pref_not_spanish")
+        return
+    }
+
+    val refs = audioTracks.map { track ->
+        AudioTrackRef(
+            index = track.index,
+            trackId = track.trackId,
+            srcId = track.srcId
+        )
+    }
+    val matchedIndex = LatinoAudioHintMatcher.match(refs, hint)
+    if (matchedIndex == null || matchedIndex !in audioTracks.indices) {
+        skip("no_match")
+        return
+    }
+
+    latinoAudioHintResolvedForCurrentMedia = true
+    pendingLatinoAudioHint = null
+    val alreadySelected = audioTracks[matchedIndex].isSelected
+    if (!alreadySelected) {
+        selectAudioTrack(matchedIndex)
+        _uiState.update { state ->
+            state.copy(selectedAudioTrackIndex = matchedIndex)
+        }
+    }
+    NuvioEvents.emit(
+        "audio_hint_applied",
+        "k" to hint.streamKey,
+        "engine" to engine,
+        "trackNumber" to hint.trackNumber,
+        "ordinal" to hint.ordinal,
+        "reason" to hint.reason
+    )
+
+    val expectedTrack = audioTracks[matchedIndex]
+    val verifyStreamUrl = currentStreamUrl
+    latinoHintVerifyJob?.cancel()
+    latinoHintVerifyJob = scope.launch {
+        delay(1_000L)
+        if (currentStreamUrl != verifyStreamUrl || userSelectedAudioTrackForCurrentMedia) return@launch
+        val currentTracks = _uiState.value.audioTracks
+        val currentSelected = _uiState.value.selectedAudioTrackIndex
+        val selectedTrack = currentTracks.getOrNull(currentSelected)
+        val matchesExpected = currentSelected == matchedIndex ||
+            (expectedTrack.trackId != null && selectedTrack?.trackId == expectedTrack.trackId) ||
+            (expectedTrack.srcId != null && selectedTrack?.srcId == expectedTrack.srcId)
+        if (!matchesExpected) {
+            NuvioEvents.emit(
+                "invariant_violation",
+                "id" to "audio_hint_mismatch",
+                "detail" to "k=${hint.streamKey} expected=$matchedIndex actual=$currentSelected"
+            )
+        }
+    }
+}
+
+private fun isSpanishAudioLanguageCode(code: String): Boolean {
+    val lower = code.trim().lowercase(Locale.ROOT)
+    return lower == "es" ||
+        lower.startsWith("es-") ||
+        lower.startsWith("es_") ||
+        lower == "spa" ||
+        lower == "esl"
 }

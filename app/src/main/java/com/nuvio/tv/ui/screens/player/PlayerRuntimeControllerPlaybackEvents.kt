@@ -1833,6 +1833,9 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-audio",
                 message = "index=${event.index}"
             )
+            userSelectedAudioTrackForCurrentMedia = true
+            latinoHintVerifyJob?.cancel()
+            latinoHintVerifyJob = null
             if (_uiState.value.serverAudioTracks.isNotEmpty()) {
                 selectServerAudio(event.index)
             } else {

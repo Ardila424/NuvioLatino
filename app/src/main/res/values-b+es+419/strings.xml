@@ -623,6 +623,8 @@
     <string name="advanced_playback_issue_reports_subtitle">Mostrar botones de reporte durante la reproducción, cargas prolongadas y errores de reproducción</string>
     <string name="advanced_player_stats_hud">Superposición de estadísticas de reproducción</string>
     <string name="advanced_player_stats_hud_subtitle">Muestra un botón en la información del stream para activar o desactivar las lecturas en tiempo real de CPU, memoria, búfer, bitrate y temperatura durante la reproducción</string>
+    <string name="advanced_latino_diagnostics">Diagnóstico Latino (desarrollador)</string>
+    <string name="advanced_latino_diagnostics_subtitle">Registra eventos estructurados NUVIO_EVT y comprobaciones de invariantes en logcat</string>
     <string name="sentry_enable_dialog_title">¿Activar reportes de fallos?</string>
     <string name="sentry_enable_dialog_subtitle">Los reportes de fallos ayudan a identificar errores específicos del dispositivo sin pedirte que reproduzcas el problema con registros ADB.</string>
     <string name="sentry_disable_dialog_title">¿Desactivar reportes de fallos?</string>

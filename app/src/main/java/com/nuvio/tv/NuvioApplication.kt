@@ -10,6 +10,7 @@ import android.os.StrictMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -29,6 +30,7 @@ import coil3.request.allowRgb565
 import coil3.bitmapFactoryMaxParallelism
 
 import okio.Path.Companion.toOkioPath
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.diagnostics.SentryInitializer
 import com.nuvio.tv.core.image.StaleWhileRevalidateCacheStrategy
 import com.nuvio.tv.core.runtime.PluginRuntimeHooks
@@ -36,6 +38,7 @@ import com.nuvio.tv.core.sync.androidtv.AndroidTvChannelSyncService
 import com.nuvio.tv.core.network.IPv4FirstDns
 import com.nuvio.tv.core.network.NoDelaySocketFactory
 import com.nuvio.tv.core.network.imageConnectivityChecker
+import com.nuvio.tv.data.local.DiagnosticsSettingsDataStore
 import com.nuvio.tv.data.local.ImagePerformancePreferences
 import com.nuvio.tv.data.local.SentrySettingsDataStore
 import com.nuvio.tv.data.mediaserver.ServerUserStateProjection
@@ -61,6 +64,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
 
     @Inject lateinit var androidTvChannelSyncService: Lazy<AndroidTvChannelSyncService>
     @Inject lateinit var sentrySettingsDataStore: SentrySettingsDataStore
+    @Inject lateinit var diagnosticsSettingsDataStore: DiagnosticsSettingsDataStore
     @Inject lateinit var imagePerformancePreferences: ImagePerformancePreferences
     @Inject lateinit var simklAnimeIdPreferenceHolder: SimklAnimeIdPreferenceHolder
     @Inject lateinit var serverUserStateProjection: Lazy<ServerUserStateProjection>
@@ -129,6 +133,13 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
         SentryInitializer.start(this, sentrySettingsDataStore)
+        appStartupScope.launch {
+            diagnosticsSettingsDataStore.latinoDiagnosticsEnabled
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    NuvioEvents.settingEnabled = enabled
+                }
+        }
         PluginRuntimeHooks.onApplicationCreate(this)
         // Load locale synchronously so it's available before Activity.attachBaseContext.
         // SharedPreferences reads are fast (cached in memory after first access).

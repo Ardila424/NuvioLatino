@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.streams
 
+import com.nuvio.tv.core.diagnostics.NuvioEvents
+
 /**
  * Pure HTTP classification for the remote audio probe. Kept free of Android and
  * OkHttp types so it can be unit-tested on the JVM.
@@ -93,18 +95,44 @@ internal class ProviderProbeBudget(
         val limit = limitPerMinuteFor(providerKey)
         val now = nowMs()
         val cutoff = now - WINDOW_MS
-        synchronized(lock) {
+        var rejectedUsed: Int? = null
+        var overLimitUsed: Int? = null
+        val waitMs = synchronized(lock) {
             val deque = windowStarts.getOrPut(providerKey) { ArrayDeque() }
             while (deque.firstOrNull()?.let { it <= cutoff } == true) {
                 deque.removeFirst()
             }
-            if (deque.size >= limit) {
-                val oldest = deque.first()
-                return (oldest + WINDOW_MS - now).coerceAtLeast(1_000L)
+            if (deque.size > limit) {
+                overLimitUsed = deque.size
             }
-            deque.addLast(now)
-            return null
+            if (deque.size >= limit) {
+                rejectedUsed = deque.size
+                val oldest = deque.first()
+                (oldest + WINDOW_MS - now).coerceAtLeast(1_000L)
+            } else {
+                deque.addLast(now)
+                if (deque.size > limit) {
+                    overLimitUsed = deque.size
+                }
+                null
+            }
         }
+        overLimitUsed?.let { used ->
+            NuvioEvents.emit(
+                "invariant_violation",
+                "id" to "budget_exceeded",
+                "detail" to "provider=$providerKey used=$used limit=$limit"
+            )
+        }
+        if (waitMs != null && rejectedUsed != null) {
+            NuvioEvents.emit(
+                "budget_reject",
+                "provider" to providerKey,
+                "used" to rejectedUsed,
+                "limit" to limit
+            )
+        }
+        return waitMs
     }
 
     companion object {

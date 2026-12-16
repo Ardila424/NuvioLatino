@@ -437,6 +437,35 @@ class StreamAudioProbeServiceTest {
         }
     }
 
+    @Test
+    fun `parseMkvAudioTracks reads TrackNumber 0xD7`() {
+        val trackEntryContent = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0xD7.toByte(), 0x81.toByte(), 0x03.toByte())) // TrackNumber = 3
+            write(byteArrayOf(0x83.toByte(), 0x81.toByte(), 0x02.toByte())) // TrackType = 2 (audio)
+            write(byteArrayOf(0x22.toByte(), 0xB5.toByte(), 0x9C.toByte(), 0x83.toByte()))
+            write("spa".toByteArray(Charsets.ISO_8859_1))
+            write(byteArrayOf(0x22.toByte(), 0xB5.toByte(), 0x9D.toByte(), 0x86.toByte()))
+            write("es-419".toByteArray(Charsets.UTF_8))
+            write(byteArrayOf(0x53.toByte(), 0x6E.toByte(), 0x86.toByte()))
+            write("Latino".toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+        val trackEntryBytes = ByteArrayOutputStream().apply {
+            write(0xAE)
+            write(0x80 or trackEntryContent.size)
+            write(trackEntryContent)
+        }.toByteArray()
+        val tracksElement = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0x16, 0x54, 0xAE.toByte(), 0x6B))
+            write(0x80 or trackEntryBytes.size)
+            write(trackEntryBytes)
+        }.toByteArray()
+
+        val parsed = newService().parseMkvAudioTracks(ebmlHeader + tracksElement)
+        assertEquals(1, parsed.size)
+        assertEquals(3, parsed.first().trackNumber)
+        assertEquals("Latino", parsed.first().name)
+    }
+
     private fun mp4WithAudio(language: String, codec: String): ByteArray {
         fun u32(value: Int) = byteArrayOf(
             (value ushr 24).toByte(),

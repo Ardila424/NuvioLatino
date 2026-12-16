@@ -375,6 +375,7 @@ internal fun PlayerRuntimeController.updateMpvTracksOnTick() {
         audioTracks = state.audioTracks,
         subtitleTracks = state.subtitleTracks
     )
+    applyLatinoAudioHintIfNeeded(state.audioTracks)
     tryAutoSelectPreferredSubtitleFromAvailableTracks()
 }
 
@@ -454,7 +455,8 @@ private fun PlayerRuntimeController.applyMpvTrackSnapshot(snapshot: MpvTrackSnap
                 trackId = track.id.toString(),
                 codec = track.codec,
                 channelCount = track.channelCount,
-                isSelected = track.isSelected
+                isSelected = track.isSelected,
+                srcId = track.srcId
             )
         }
 
@@ -527,6 +529,7 @@ private fun PlayerRuntimeController.applyMpvTrackSnapshot(snapshot: MpvTrackSnap
         audioTracks = audioTracks,
         subtitleTracks = internalSubtitleTracks
     )
+    applyLatinoAudioHintIfNeeded(audioTracks)
     logSwitchTrace(
         stage = "mpv-snapshot-after-restore",
         message = "uiAudioIndex=${_uiState.value.selectedAudioTrackIndex} " +

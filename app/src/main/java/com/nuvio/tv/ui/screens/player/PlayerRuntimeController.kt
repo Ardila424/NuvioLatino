@@ -114,7 +114,8 @@ class PlayerRuntimeController(
     internal val party: com.nuvio.tv.core.party.PartyRepository,
     internal val profileId: Int,
     internal val savedStateHandle: SavedStateHandle,
-    internal val scope: CoroutineScope
+    internal val scope: CoroutineScope,
+    internal val streamAudioProbeService: com.nuvio.tv.core.streams.StreamAudioProbeService? = null
 ) {
 
     /** Resolved once so every `context.getString(...)` here follows the app language. */
@@ -248,6 +249,10 @@ class PlayerRuntimeController(
     internal val clearKeysNeedExoPlayer: Boolean
         get() = currentClearKeys != null && currentStreamMimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8
     internal var streamSubtitles: List<Subtitle> = emptyList()
+    internal var pendingLatinoAudioHint: LatinoAudioHint? = null
+    internal var latinoAudioHintResolvedForCurrentMedia: Boolean = false
+    internal var userSelectedAudioTrackForCurrentMedia: Boolean = false
+    internal var latinoHintVerifyJob: Job? = null
 
     init {
         val initialPlaybackRequest = PlayerMediaSourceFactory.normalizePlaybackRequest(
@@ -264,6 +269,8 @@ class PlayerRuntimeController(
         currentHeaders = initialPlaybackRequest.headers
         streamSubtitles = StreamSidecarSubtitles.forUrl(initialStreamUrl)
             .ifEmpty { StreamSidecarSubtitles.forUrl(currentStreamUrl) }
+        pendingLatinoAudioHint = LatinoAudioHints.take(initialStreamUrl)
+            ?: LatinoAudioHints.take(currentStreamUrl)
     }
 
     /** URL opened from the reuse-last-link cache; it is refetched after a playback error even without a token. */

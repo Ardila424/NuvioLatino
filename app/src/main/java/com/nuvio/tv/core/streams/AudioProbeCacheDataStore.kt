@@ -15,8 +15,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -183,7 +191,7 @@ class AudioProbeCacheDataStore @Inject constructor(
         )
     }
 
-    private data class Entry(
+    internal data class Entry(
         val kind: String,
         val tracks: List<ProbeAudioTrack>,
         val hasLatino: Boolean,
@@ -194,26 +202,29 @@ class AudioProbeCacheDataStore @Inject constructor(
         val savedAtMs: Long,
         val lastUsedMs: Long
     ) {
-        fun toJson(): String = JSONObject().apply {
-            put("kind", kind)
-            put("hasLatino", hasLatino)
-            put("hasCastellano", hasCastellano)
-            put("detectedLanguages", JSONArray(detectedLanguages))
-            put("provenance", provenance.name)
-            put("parserVersion", parserVersion)
-            put("savedAtMs", savedAtMs)
-            put("lastUsedMs", lastUsedMs)
+        fun toJson(): String = buildJsonObject {
+            put("kind", JsonPrimitive(kind))
+            put("hasLatino", JsonPrimitive(hasLatino))
+            put("hasCastellano", JsonPrimitive(hasCastellano))
+            put("detectedLanguages", buildJsonArray {
+                detectedLanguages.forEach { add(JsonPrimitive(it)) }
+            })
+            put("provenance", JsonPrimitive(provenance.name))
+            put("parserVersion", JsonPrimitive(parserVersion))
+            put("savedAtMs", JsonPrimitive(savedAtMs))
+            put("lastUsedMs", JsonPrimitive(lastUsedMs))
             if (kind == KIND_VERIFIED) {
-                put("tracks", JSONArray().apply {
+                put("tracks", buildJsonArray {
                     tracks.forEach { track ->
-                        put(JSONObject().apply {
-                            put("language", track.language)
-                            put("languageBcp47", track.languageBcp47)
-                            put("name", track.name)
-                            put("codec", track.codec)
-                            track.channels?.let { put("channels", it) }
-                            put("isDefault", track.isDefault)
-                            put("isForced", track.isForced)
+                        add(buildJsonObject {
+                            put("language", JsonPrimitive(track.language))
+                            put("languageBcp47", JsonPrimitive(track.languageBcp47))
+                            put("name", JsonPrimitive(track.name))
+                            put("codec", JsonPrimitive(track.codec))
+                            track.channels?.let { put("channels", JsonPrimitive(it)) }
+                            put("isDefault", JsonPrimitive(track.isDefault))
+                            put("isForced", JsonPrimitive(track.isForced))
+                            track.trackNumber?.let { put("trackNumber", JsonPrimitive(it)) }
                         })
                     }
                 })
@@ -232,7 +243,7 @@ class AudioProbeCacheDataStore @Inject constructor(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val FEATURE = "audio_probe_cache"
         const val PREF_PREFIX = "probe_"
         const val KIND_VERIFIED = "verified"
@@ -243,52 +254,53 @@ class AudioProbeCacheDataStore @Inject constructor(
         fun parseEntry(raw: String?): Entry? {
             if (raw.isNullOrBlank()) return null
             return runCatching {
-                val json = JSONObject(raw)
+                val json = Json.parseToJsonElement(raw) as? JsonObject ?: return null
 
-                val tracksArray = json.optJSONArray("tracks")
+                val tracksArray = json["tracks"] as? JsonArray
                 val tracks = buildList {
                     if (tracksArray != null) {
-                        for (i in 0 until tracksArray.length()) {
-                            val track = tracksArray.optJSONObject(i) ?: continue
+                        for (element in tracksArray) {
+                            val track = element as? JsonObject ?: continue
                             add(
                                 ProbeAudioTrack(
-                                    language = track.optString("language"),
-                                    languageBcp47 = track.optString("languageBcp47"),
-                                    name = track.optString("name"),
-                                    codec = track.optString("codec"),
-                                    channels = if (track.has("channels")) track.optInt("channels") else null,
-                                    isDefault = track.optBoolean("isDefault", false),
-                                    isForced = track.optBoolean("isForced", false)
+                                    language = (track["language"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                                    languageBcp47 = (track["languageBcp47"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                                    name = (track["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                                    codec = (track["codec"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                                    channels = (track["channels"] as? JsonPrimitive)?.intOrNull,
+                                    isDefault = (track["isDefault"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                    isForced = (track["isForced"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                    trackNumber = (track["trackNumber"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
                                 )
                             )
                         }
                     }
                 }
 
-                val detectedArray = json.optJSONArray("detectedLanguages")
+                val detectedArray = json["detectedLanguages"] as? JsonArray
                 val detected = buildList {
                     if (detectedArray != null) {
-                        for (i in 0 until detectedArray.length()) {
-                            add(detectedArray.optString(i))
+                        for (element in detectedArray) {
+                            (element as? JsonPrimitive)?.contentOrNull?.let { add(it) }
                         }
                     }
                 }
 
-                val provenanceName = json.optString("provenance", "")
+                val provenanceName = (json["provenance"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val provenance = ProbeProvenance.values()
                     .firstOrNull { it.name == provenanceName }
                     ?: ProbeProvenance.NAME_HEURISTIC
 
                 Entry(
-                    kind = json.optString("kind", KIND_VERIFIED),
+                    kind = (json["kind"] as? JsonPrimitive)?.contentOrNull ?: KIND_VERIFIED,
                     tracks = tracks,
-                    hasLatino = json.optBoolean("hasLatino", false),
-                    hasCastellano = json.optBoolean("hasCastellano", false),
+                    hasLatino = (json["hasLatino"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    hasCastellano = (json["hasCastellano"] as? JsonPrimitive)?.booleanOrNull ?: false,
                     detectedLanguages = detected,
                     provenance = provenance,
-                    parserVersion = json.optInt("parserVersion", 0),
-                    savedAtMs = json.optLong("savedAtMs", 0L),
-                    lastUsedMs = json.optLong("lastUsedMs", 0L)
+                    parserVersion = (json["parserVersion"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    savedAtMs = (json["savedAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                    lastUsedMs = (json["lastUsedMs"] as? JsonPrimitive)?.longOrNull ?: 0L
                 )
             }.getOrNull()
         }

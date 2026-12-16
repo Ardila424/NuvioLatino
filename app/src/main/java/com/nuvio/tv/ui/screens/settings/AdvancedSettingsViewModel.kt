@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.core.runtime.AppRestarter
 import com.nuvio.tv.data.local.DeviceLocalPlayerPreferences
+import com.nuvio.tv.data.local.DiagnosticsSettingsDataStore
 import com.nuvio.tv.data.local.ImagePerformancePreferences
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
@@ -29,6 +30,7 @@ data class AdvancedSettingsUiState(
     val rgb565Enabled: Boolean = true,
     val hardwareBitmapsEnabled: Boolean = false,
     val sentryEnabled: Boolean = true,
+    val latinoDiagnosticsEnabled: Boolean = false,
     val usenet: com.nuvio.tv.core.usenet.UsenetConfiguration = com.nuvio.tv.core.usenet.UsenetConfiguration()
 )
 
@@ -42,6 +44,7 @@ sealed class AdvancedSettingsEvent {
     data class SetRgb565Enabled(val enabled: Boolean) : AdvancedSettingsEvent()
     data class SetHardwareBitmapsEnabled(val enabled: Boolean) : AdvancedSettingsEvent()
     data class SetSentryEnabled(val enabled: Boolean) : AdvancedSettingsEvent()
+    data class SetLatinoDiagnosticsEnabled(val enabled: Boolean) : AdvancedSettingsEvent()
 }
 
 @HiltViewModel
@@ -50,6 +53,7 @@ class AdvancedSettingsViewModel @Inject constructor(
     private val playerSettingsDataStore: PlayerSettingsDataStore,
     private val deviceLocalPlayerPreferences: DeviceLocalPlayerPreferences,
     private val sentrySettingsDataStore: SentrySettingsDataStore,
+    private val diagnosticsSettingsDataStore: DiagnosticsSettingsDataStore,
     private val imagePerformancePreferences: ImagePerformancePreferences,
     private val appRestarter: AppRestarter,
     private val usenetSettings: com.nuvio.tv.core.usenet.UsenetSettings,
@@ -98,6 +102,11 @@ class AdvancedSettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(sentryEnabled = enabled) }
             }
         }
+        viewModelScope.launch {
+            diagnosticsSettingsDataStore.latinoDiagnosticsEnabled.collectLatest { enabled ->
+                _uiState.update { it.copy(latinoDiagnosticsEnabled = enabled) }
+            }
+        }
     }
 
     fun onEvent(event: AdvancedSettingsEvent) {
@@ -143,6 +152,11 @@ class AdvancedSettingsViewModel @Inject constructor(
             is AdvancedSettingsEvent.SetSentryEnabled -> {
                 viewModelScope.launch {
                     sentrySettingsDataStore.setEnabled(event.enabled)
+                }
+            }
+            is AdvancedSettingsEvent.SetLatinoDiagnosticsEnabled -> {
+                viewModelScope.launch {
+                    diagnosticsSettingsDataStore.setLatinoDiagnosticsEnabled(event.enabled)
                 }
             }
         }

@@ -18,6 +18,7 @@ import com.nuvio.tv.core.torrent.TorrentService
 import com.nuvio.tv.core.torrent.TorrentState
 import com.nuvio.tv.core.player.StreamAutoPlayPolicy
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.latino.LatinoStreamRanker
 import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
@@ -53,6 +54,8 @@ import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.enabledAddons
+import com.nuvio.tv.ui.components.hasVerifiedLatinoBadge
+import com.nuvio.tv.ui.screens.player.LatinoAudioHints
 import com.nuvio.tv.domain.model.flattenInSearchOrder
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.MetaRepository
@@ -103,6 +106,7 @@ private const val REAL_DEBRID_VERIFY_MORE_BUDGET = 4
 private const val NO_AUDIO_DATA_BADGE = "❔ Sin datos de audio"
 private const val BATCH_PROBE_CONCURRENCY = 2
 private const val FOCUS_PROBE_DELAY_MS = 1_200L
+private const val INVARIANTS_DEBOUNCE_MS = 500L
 
 @HiltViewModel
 class StreamScreenViewModel @Inject constructor(
@@ -331,6 +335,7 @@ class StreamScreenViewModel @Inject constructor(
                 val currentAddons = _uiState.value.addonStreams
                 pending = currentAddons.filter { it.addonName !in badgedAddonNames }
             }
+            scheduleInvariantsAndChipCounts()
             applyCachedVerdicts()
             maybeStartBatchProbe()
         }
@@ -361,6 +366,7 @@ class StreamScreenViewModel @Inject constructor(
                         else fullFiltered.subList(0, pageEnd)
                 )
             }
+            scheduleInvariantsAndChipCounts()
             applyCachedVerdicts()
             maybeStartBatchProbe()
         }
@@ -380,7 +386,7 @@ class StreamScreenViewModel @Inject constructor(
         streamFocusProbeJob = viewModelScope.launch {
             delay(FOCUS_PROBE_DELAY_MS)
             ensureActive()
-            when (val result = streamAudioProbeService.probeStreamAudio(stream, season, episode)) {
+            when (val result = streamAudioProbeService.probeStreamAudio(stream, season, episode, origin = "focus")) {
                 is StreamAudioProbeResult.Success -> {
                     probedStreamKeys.add(key)
                     applyProbedStreamResult(stream, result)
@@ -410,7 +416,11 @@ class StreamScreenViewModel @Inject constructor(
         batchProbeStarted = true
         val ordered = balancedRemuxCandidates(allStreams)
         val candidates = ordered.take(batchLimitFor(ordered, BATCH_PROBE_COUNT, REAL_DEBRID_BATCH_PROBE_COUNT))
-        batchProbeJob = viewModelScope.launch { runBatchProbe(candidates) }
+        val providerLabel = candidates.firstOrNull()?.let {
+            it.clientResolve?.service ?: if (!it.getStreamUrl().isNullOrBlank()) "http" else "debrid"
+        } ?: "none"
+        NuvioEvents.emit("batch_start", "count" to candidates.size, "provider" to providerLabel)
+        batchProbeJob = viewModelScope.launch { runBatchProbe(candidates, origin = "batch") }
     }
 
     private fun batchLimitFor(candidates: List<Stream>, defaultLimit: Int, realDebridLimit: Int): Int {
@@ -514,7 +524,11 @@ class StreamScreenViewModel @Inject constructor(
             val candidates = ranked.take(batchLimitFor(ranked, VERIFY_MORE_BUDGET, REAL_DEBRID_VERIFY_MORE_BUDGET))
             if (candidates.isEmpty()) return@launch
             candidates.forEach { forcedThisSession.add(AudioProbeCachePolicy.cacheKey(it)) }
-            runBatchProbe(candidates, forceRefresh = true, stopOnBestTier = true)
+            val providerLabel = candidates.firstOrNull()?.let {
+                it.clientResolve?.service ?: if (!it.getStreamUrl().isNullOrBlank()) "http" else "debrid"
+            } ?: "none"
+            NuvioEvents.emit("batch_start", "count" to candidates.size, "provider" to providerLabel)
+            runBatchProbe(candidates, forceRefresh = true, stopOnBestTier = true, origin = "more")
         }
     }
 
@@ -560,45 +574,72 @@ class StreamScreenViewModel @Inject constructor(
     private suspend fun runBatchProbe(
         candidates: List<Stream>,
         forceRefresh: Boolean = false,
-        stopOnBestTier: Boolean = false
+        stopOnBestTier: Boolean = false,
+        origin: String = "batch"
     ) {
         // Real concurrency: launch the candidates and let the semaphore cap
         // in-flight probes at BATCH_PROBE_CONCURRENCY.
         val stoppedByRateLimit = java.util.concurrent.atomic.AtomicBoolean(false)
-        kotlinx.coroutines.coroutineScope {
-            candidates.forEach { stream ->
-                launch {
-                    if (stoppedByRateLimit.get()) return@launch
-                    if (stopOnBestTier && hasBestTierLatinoVerified(_uiState.value.allStreams)) return@launch
-                    val key = stream.badgeMergeKey()
-                    if (!forceRefresh && probedStreamKeys.contains(key)) return@launch
-                    batchProbeSemaphore.withPermit {
-                        if (stoppedByRateLimit.get()) return@withPermit
-                        if (stopOnBestTier && hasBestTierLatinoVerified(_uiState.value.allStreams)) return@withPermit
-                        ensureActive()
-                        val result = streamAudioProbeService.probeStreamAudio(
-                            stream, season, episode, forceRefresh
-                        )
-                        when (result) {
-                            is StreamAudioProbeResult.Success -> {
-                                probedStreamKeys.add(key)
-                                applyProbedStreamResult(stream, result)
+        val stoppedByBestTier = java.util.concurrent.atomic.AtomicBoolean(false)
+        val probedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val latinoCount = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            kotlinx.coroutines.coroutineScope {
+                candidates.forEach { stream ->
+                    launch {
+                        if (stoppedByRateLimit.get()) return@launch
+                        if (stopOnBestTier && hasBestTierLatinoVerified(_uiState.value.allStreams)) {
+                            stoppedByBestTier.set(true)
+                            return@launch
+                        }
+                        val key = stream.badgeMergeKey()
+                        if (!forceRefresh && probedStreamKeys.contains(key)) return@launch
+                        batchProbeSemaphore.withPermit {
+                            if (stoppedByRateLimit.get()) return@withPermit
+                            if (stopOnBestTier && hasBestTierLatinoVerified(_uiState.value.allStreams)) {
+                                stoppedByBestTier.set(true)
+                                return@withPermit
                             }
-                            StreamAudioProbeResult.Inconclusive -> {
-                                probedStreamKeys.add(key)
-                                applyInconclusiveProbe(stream)
-                            }
-                            is StreamAudioProbeResult.RateLimited -> {
-                                Log.d(
-                                    TAG,
-                                    "Batch probe paused: HTTP ${result.httpCode} (cooldown ${result.retryAfterMs}ms)"
-                                )
-                                stoppedByRateLimit.set(true)
+                            ensureActive()
+                            val result = streamAudioProbeService.probeStreamAudio(
+                                stream, season, episode, forceRefresh, origin = origin
+                            )
+                            when (result) {
+                                is StreamAudioProbeResult.Success -> {
+                                    probedCount.incrementAndGet()
+                                    if (result.hasLatino) latinoCount.incrementAndGet()
+                                    probedStreamKeys.add(key)
+                                    applyProbedStreamResult(stream, result)
+                                }
+                                StreamAudioProbeResult.Inconclusive -> {
+                                    probedCount.incrementAndGet()
+                                    probedStreamKeys.add(key)
+                                    applyInconclusiveProbe(stream)
+                                }
+                                is StreamAudioProbeResult.RateLimited -> {
+                                    Log.d(
+                                        TAG,
+                                        "Batch probe paused: HTTP ${result.httpCode} (cooldown ${result.retryAfterMs}ms)"
+                                    )
+                                    stoppedByRateLimit.set(true)
+                                }
                             }
                         }
                     }
                 }
             }
+        } finally {
+            val stoppedBy = when {
+                stoppedByRateLimit.get() -> "rate_limit"
+                stoppedByBestTier.get() -> "best_tier"
+                else -> "done"
+            }
+            NuvioEvents.emit(
+                "batch_end",
+                "probed" to probedCount.get(),
+                "latino" to latinoCount.get(),
+                "stoppedBy" to stoppedBy
+            )
         }
     }
 
@@ -719,6 +760,7 @@ class StreamScreenViewModel @Inject constructor(
                 filteredStreams = stableOrder.take(pageEnd)
             )
         }
+        scheduleInvariantsAndChipCounts()
     }
 
     init {
@@ -969,6 +1011,29 @@ class StreamScreenViewModel @Inject constructor(
                     resolvedAutoPlayTarget = true
                     val isCachedTorrent = cached.infoHash != null && cached.url.isNullOrBlank()
                     val showOverlay = playerSettings.playerPreference == PlayerPreference.EXTERNAL
+                    val cachedPlaybackUrl = cached.url.takeIf { u -> u.isNotBlank() }
+                        ?: if (isCachedTorrent) cached.infoHash?.let { h -> "torrent://$h" } else null
+                    val cachedHintStream = Stream(
+                        name = cached.streamName,
+                        title = null,
+                        description = cached.streamDescription,
+                        url = cached.url.takeIf { u -> u.isNotBlank() },
+                        ytId = null,
+                        infoHash = cached.infoHash,
+                        fileIdx = cached.fileIdx,
+                        externalUrl = null,
+                        behaviorHints = com.nuvio.tv.domain.model.StreamBehaviorHints(
+                            notWebReady = null,
+                            bingeGroup = cached.bingeGroup,
+                            countryWhitelist = null,
+                            proxyHeaders = null,
+                            videoSize = cached.videoSize,
+                            filename = cached.filename
+                        ),
+                        addonName = cached.addonName ?: "",
+                        addonLogo = cached.addonLogo
+                    )
+                    registerLatinoAudioHintIfAvailable(cachedHintStream, cachedPlaybackUrl)
                     updateUiStateIfChanged {
                         it.copy(
                             autoPlayPlaybackInfo = StreamPlaybackInfo(
@@ -1213,6 +1278,7 @@ class StreamScreenViewModel @Inject constructor(
                     )
                 }
                 scheduleStreamBadgePresentation(mergedAddonStreams)
+                scheduleInvariantsAndChipCounts()
             }
 
             if (shouldAttemptEmbeddedMetaStreamLookup()) {
@@ -1222,6 +1288,7 @@ class StreamScreenViewModel @Inject constructor(
                         "Using embedded video streams for videoId=$videoId count=${embeddedAddonStreams.streams.size}"
                     )
                     applySuccess(listOf(embeddedAddonStreams), isAllLoaded = true)
+                    emitScreenStreamsLoaded()
                     updateSourceChipsForEmbedded(embeddedAddonStreams.addonName)
                     if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget) {
                         directAutoPlayFlowEnabledForSession = false
@@ -1299,6 +1366,7 @@ class StreamScreenViewModel @Inject constructor(
                                 )
                             }
                         }
+                        scheduleInvariantsAndChipCounts()
                     }
                 }
             }
@@ -1545,7 +1613,20 @@ class StreamScreenViewModel @Inject constructor(
             // would block resumption on return.
             ensureActive()
             streamLoadCompleted = true
+            emitScreenStreamsLoaded()
         }
+    }
+
+    private fun emitScreenStreamsLoaded() {
+        val currentStreams = _uiState.value.allStreams
+        NuvioEvents.emit(
+            "screen_streams_loaded",
+            "videoId" to videoId,
+            "season" to season,
+            "episode" to episode,
+            "total" to currentStreams.size,
+            "remux" to currentStreams.count { NativeStreamBadgeDetector.isRemux(it) }
+        )
     }
 
     private fun shouldAttemptEmbeddedMetaStreamLookup(): Boolean {
@@ -1781,6 +1862,7 @@ class StreamScreenViewModel @Inject constructor(
     }
 
     private var streamFilterJob: Job? = null
+    private var invariantsCheckJob: Job? = null
 
     private fun arrangeUsenetOutcomes(unplayable: com.nuvio.tv.core.usenet.UnplayableReleases) {
         val availableFirst = usenetSourceSettings.read().availableFirst
@@ -1796,6 +1878,7 @@ class StreamScreenViewModel @Inject constructor(
             state.copy(addonStreams = groups, allStreams = allStreams,
                 filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered else fullFiltered.subList(0, pageEnd))
         }
+        scheduleInvariantsAndChipCounts()
     }
 
     private fun filterByAddon(addonName: String?) {
@@ -1827,6 +1910,7 @@ class StreamScreenViewModel @Inject constructor(
                     state
                 }
             }
+            scheduleInvariantsAndChipCounts()
         }
     }
 
@@ -1863,74 +1947,82 @@ class StreamScreenViewModel @Inject constructor(
                     state
                 }
             }
+            scheduleInvariantsAndChipCounts()
         }
-    }
-
-    private fun isStreamLatino(stream: Stream): Boolean {
-        if (LatinoStreamRanker.isVerifiedNoLatino(stream)) return false
-        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
-        return NativeStreamBadgeDetector.isLatino(stream, latinAlternativeTitles)
-    }
-
-    private fun isStreamSpanishOrLatino(stream: Stream): Boolean {
-        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
-        return isStreamLatino(stream) || NativeStreamBadgeDetector.isCastellano(stream)
     }
 
     private fun filterStreamsByQuickFilter(
         allStreams: List<Stream>,
         addonFilter: String?,
         quickFilter: StreamQuickFilter
-    ): List<Stream> {
-        val byAddon = if (addonFilter == null) {
-            allStreams
-        } else {
-            allStreams.filter { it.addonName == addonFilter }
-        }
-
-        return when (quickFilter) {
-            StreamQuickFilter.ALL -> byAddon
-            StreamQuickFilter.LATINO_VERIFIED -> byAddon.filter {
-                LatinoStreamRanker.hasVerifiedLatinoBadge(it)
-            }
-            StreamQuickFilter.REMUX -> byAddon.filter { NativeStreamBadgeDetector.isRemux(it) }
-            StreamQuickFilter.SPANISH -> byAddon.filter { isStreamSpanishOrLatino(it) }
-            StreamQuickFilter.UHD_4K -> byAddon.filter { NativeStreamBadgeDetector.is4K(it) }
-        }
-    }
+    ): List<Stream> = StreamListComputer.filterStreamsByQuickFilter(
+        allStreams = allStreams,
+        addonFilter = addonFilter,
+        quickFilter = quickFilter,
+        latinAlternativeTitles = latinAlternativeTitles
+    )
 
     private fun computeFilteredStreams(
         allStreams: List<Stream>,
         addonFilter: String?,
         quickFilter: StreamQuickFilter,
         sortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO
-    ): List<Stream> {
-        val filtered = filterStreamsByQuickFilter(allStreams, addonFilter, quickFilter)
+    ): List<Stream> = StreamListComputer.computeFilteredStreams(
+        allStreams = allStreams,
+        addonFilter = addonFilter,
+        quickFilter = quickFilter,
+        sortMode = sortMode,
+        latinAlternativeTitles = latinAlternativeTitles
+    )
 
-        if (filtered.size <= 1) return filtered
-
-        val attrMap = HashMap<Stream, LatinoStreamRanker.Attributes>(filtered.size)
-        for (stream in filtered) {
-            attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)
-        }
-
-        val comparator: Comparator<Stream> = when (sortMode) {
-            StreamSortMode.MEJOR_CON_LATINO -> compareByDescending<Stream> {
-                attrMap[it]?.latinoScore ?: 0
-            }.thenByDescending { attrMap[it]?.qualityScore ?: 0 }
-                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
-
-            StreamSortMode.CALIDAD -> compareByDescending<Stream> {
-                attrMap[it]?.qualityScore ?: 0
-            }.thenByDescending { attrMap[it]?.hdrScore ?: 0 }
-                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
-
-            StreamSortMode.TAMANO -> compareByDescending<Stream> {
-                attrMap[it]?.sizeBytes ?: 0L
+    private fun scheduleInvariantsAndChipCounts() {
+        if (!NuvioEvents.isEnabled()) return
+        invariantsCheckJob?.cancel()
+        invariantsCheckJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            delay(INVARIANTS_DEBOUNCE_MS)
+            ensureActive()
+            val state = _uiState.value
+            val allStreams = state.allStreams
+            if (allStreams.isEmpty()) return@launch
+            val latinoChip = allStreams.count { it.hasVerifiedLatinoBadge() }
+            val latinoCards = StreamScreenInvariants.countDisplayedLatinoCards(
+                allStreams = allStreams,
+                latinoEnabled = latinoFeaturesEnabled
+            )
+            val spanishCount = allStreams.count { NativeStreamBadgeDetector.isSpanishOrLatino(it) }
+            val remuxCount = allStreams.count { NativeStreamBadgeDetector.isRemux(it) }
+            NuvioEvents.emit(
+                "chip_counts",
+                "latinoChip" to latinoChip,
+                "latinoCards" to latinoCards,
+                "spanish" to spanishCount,
+                "remux" to remuxCount,
+                "filter" to state.selectedQuickFilter.name
+            )
+            val filteredForLatino = if (
+                state.selectedAddonFilter == null &&
+                state.selectedQuickFilter == StreamQuickFilter.LATINO_VERIFIED
+            ) {
+                streamFilterFullList
+            } else {
+                null
+            }
+            val violations = StreamScreenInvariants.check(
+                StreamScreenInvariants.Input(
+                    allStreams = allStreams,
+                    filteredForLatino = filteredForLatino,
+                    latinoChipCount = latinoChip,
+                    latinoEnabled = latinoFeaturesEnabled
+                )
+            )
+            violations.forEach { violation ->
+                NuvioEvents.emit(
+                    "invariant_violation",
+                    "id" to violation.id,
+                    "detail" to violation.detail
+                )
             }
         }
-
-        return filtered.sortedWith(comparator)
     }
 
     private fun setSortMode(mode: StreamSortMode) {
@@ -1964,6 +2056,7 @@ class StreamScreenViewModel @Inject constructor(
                     current
                 }
             }
+            scheduleInvariantsAndChipCounts()
         }
     }
 
@@ -2104,7 +2197,10 @@ class StreamScreenViewModel @Inject constructor(
                 pendingUsenetPlayback.replace(requireNotNull(resolved.url))
                 releaseResolveOverlay()
                 // The session link ends with its session: the release itself is kept for reuse.
-                getStreamForPlayback(resolved, saveLastLink = false).also { if (saveLastLink) saveUsenetLastLink(stream) }
+                getStreamForPlayback(resolved, saveLastLink = false).also { info ->
+                    if (saveLastLink) saveUsenetLastLink(stream)
+                    registerLatinoAudioHintIfAvailable(stream, playbackUrlFor(info))
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) {
                 usenetSelectionStarted = false
@@ -2118,7 +2214,9 @@ class StreamScreenViewModel @Inject constructor(
         }
         if (!directDebridResolver.shouldResolveToPlayableStream(stream)) {
             Log.d(TAG, "resolveStreamForPlayback: no debrid resolve needed, using direct URL")
-            return getStreamForPlayback(stream, saveLastLink)
+            return getStreamForPlayback(stream, saveLastLink).also { info ->
+                registerLatinoAudioHintIfAvailable(stream, playbackUrlFor(info))
+            }
         }
 
         Log.d(TAG, "resolveStreamForPlayback: starting debrid resolve for stream=${stream.name} addon=${stream.addonName}")
@@ -2155,6 +2253,7 @@ class StreamScreenViewModel @Inject constructor(
                     videoSize = result.videoSize ?: basePlaybackInfo.videoSize
                 )
                 StreamSidecarSubtitles.set(result.url, stream.subtitles)
+                registerLatinoAudioHintIfAvailable(stream, result.url)
                 // Save resolved URL to cache for reuse last link
                 if (!result.url.isNullOrBlank()) {
                     pendingCacheSaveJob = viewModelScope.launch {
@@ -2282,6 +2381,7 @@ class StreamScreenViewModel @Inject constructor(
             isServerStream = true
         )
         StreamSidecarSubtitles.set(session.url, session.subtitles + stream.subtitles)
+        registerLatinoAudioHintIfAvailable(stream, session.url)
         return playbackInfo
     }
 
@@ -2318,7 +2418,9 @@ class StreamScreenViewModel @Inject constructor(
             }
         }
         // The resolved URL stops working after a few hours, so it isn't kept for reusing the last link.
-        return getStreamForPlayback(resolved, saveLastLink = false)
+        return getStreamForPlayback(resolved, saveLastLink = false).also { info ->
+            registerLatinoAudioHintIfAvailable(resolved, playbackUrlFor(info))
+        }
     }
 
     fun onPlaybackErrorShown() {
@@ -2342,6 +2444,14 @@ class StreamScreenViewModel @Inject constructor(
     suspend fun preparePlaybackForStream(progressPercent: Double) {
         val item = buildCurrentMediaScrobbleItem() ?: return
         trackingScrobbleCoordinator.preparePlayback(item, progressPercent)
+    }
+
+    private suspend fun registerLatinoAudioHintIfAvailable(stream: Stream, playbackUrl: String?) {
+        if (!latinoFeaturesEnabled) return
+        val targetUrl = playbackUrl?.takeIf { it.isNotBlank() } ?: return
+        val cached = streamAudioProbeService.cachedProbeResult(stream) ?: return
+        val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return
+        LatinoAudioHints.put(targetUrl, hint)
     }
 
     fun rememberPlayedPlugin(bingeGroup: String?) {
@@ -2693,6 +2803,18 @@ class StreamScreenViewModel @Inject constructor(
 
         // Persist only the stream that actually launches. A missing group clears stale reuse state.
         persistBingeGroupForPlayback(playbackInfo)
+        if (latinoFeaturesEnabled) {
+            LatinoAudioHints.take(url)?.let { hint ->
+                NuvioEvents.emit(
+                    "audio_hint_skipped",
+                    "k" to hint.streamKey,
+                    "engine" to "external",
+                    "trackNumber" to hint.trackNumber,
+                    "ordinal" to hint.ordinal,
+                    "reason" to "external"
+                )
+            }
+        }
 
         var playUrl = url
         if (playbackInfo.isTorrent || url.startsWith("torrent:")) {

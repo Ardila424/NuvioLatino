@@ -853,6 +853,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
             val external = mpv.getPropertyBoolean("track-list/$i/external") == true
+            val srcId = if (type == "audio") mpv.getPropertyInt("track-list/$i/src-id") else null
 
             tracks += if (type == "audio") {
                 MpvTrack(
@@ -866,7 +867,8 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
                         ?: mpv.getPropertyInt("track-list/$i/channels"),
                     isSelected = false,
                     isForced = false,
-                    isExternal = external
+                    isExternal = external,
+                    srcId = srcId
                 )
             } else {
                 val forced = (mpv.getPropertyBoolean("track-list/$i/forced") == true) ||
@@ -1118,7 +1120,8 @@ data class MpvTrack(
     val channelCount: Int?,
     val isSelected: Boolean,
     val isForced: Boolean,
-    val isExternal: Boolean
+    val isExternal: Boolean,
+    val srcId: Int? = null
 )
 
 /**

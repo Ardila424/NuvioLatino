@@ -593,6 +593,18 @@ fun AdvancedSettingsContent(
                         )
                     }
                 )
+                SettingsToggleRow(
+                    title = stringResource(R.string.advanced_latino_diagnostics),
+                    subtitle = stringResource(R.string.advanced_latino_diagnostics_subtitle),
+                    checked = uiState.latinoDiagnosticsEnabled,
+                    onToggle = {
+                        viewModel.onEvent(
+                            AdvancedSettingsEvent.SetLatinoDiagnosticsEnabled(
+                                !uiState.latinoDiagnosticsEnabled
+                            )
+                        )
+                    }
+                )
             }
         }
 

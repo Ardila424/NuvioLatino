@@ -118,4 +118,61 @@ class AudioProbeCachePolicyTest {
             )
         )
     }
+
+    @Test
+    fun `entry json round-trips trackNumber and parses legacy entries without trackNumber`() {
+        val entry = AudioProbeCacheDataStore.Entry(
+            kind = AudioProbeCacheDataStore.KIND_VERIFIED,
+            tracks = listOf(
+                ProbeAudioTrack(
+                    language = "spa",
+                    languageBcp47 = "es-419",
+                    name = "Latino 5.1",
+                    codec = "A_AC3",
+                    channels = 6,
+                    isDefault = true,
+                    isForced = false,
+                    trackNumber = 4
+                )
+            ),
+            hasLatino = true,
+            hasCastellano = false,
+            detectedLanguages = listOf("es-419"),
+            provenance = ProbeProvenance.MKV_EBML,
+            parserVersion = AudioProbeCachePolicy.PARSER_VERSION,
+            savedAtMs = 1_000L,
+            lastUsedMs = 2_000L
+        )
+
+        val parsed = AudioProbeCacheDataStore.parseEntry(entry.toJson())
+        assertEquals(4, parsed?.tracks?.firstOrNull()?.trackNumber)
+        assertEquals(6, parsed?.tracks?.firstOrNull()?.channels)
+
+        val legacyJson = """
+            {
+              "kind": "verified",
+              "hasLatino": true,
+              "hasCastellano": false,
+              "detectedLanguages": ["es-419"],
+              "provenance": "MKV_EBML",
+              "parserVersion": ${AudioProbeCachePolicy.PARSER_VERSION},
+              "savedAtMs": 1000,
+              "lastUsedMs": 2000,
+              "tracks": [
+                {
+                  "language": "spa",
+                  "languageBcp47": "es-419",
+                  "name": "Latino",
+                  "codec": "A_AC3",
+                  "isDefault": false,
+                  "isForced": false
+                }
+              ]
+            }
+        """.trimIndent()
+        val legacyParsed = AudioProbeCacheDataStore.parseEntry(legacyJson)
+        assertEquals(1, legacyParsed?.tracks?.size)
+        assertEquals(null, legacyParsed?.tracks?.firstOrNull()?.trackNumber)
+        assertEquals(AudioProbeCachePolicy.PARSER_VERSION, legacyParsed?.parserVersion)
+    }
 }

@@ -271,7 +271,7 @@ private fun compactBadgePriority(badge: StreamBadge): Int = when {
     else -> 20
 }
 
-private fun compactBadgeLabel(badge: StreamBadge): String = when {
+internal fun compactBadgeLabel(badge: StreamBadge): String = when {
     badge.name.contains("LATINO (Verificado)") -> "LATINO ✓"
     badge.name == "🇲🇽 LATINO" -> "LATINO ?"
     badge.name.startsWith("🚫 Sin Latino") -> "SIN LATINO"

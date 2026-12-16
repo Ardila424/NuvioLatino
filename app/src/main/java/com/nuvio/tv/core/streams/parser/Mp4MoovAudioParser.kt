@@ -23,12 +23,16 @@ internal object Mp4MoovAudioParser {
 
         for (trak in children(bytes, moov)) {
             if (trak.type != "trak") continue
-            val mdia = children(bytes, trak).firstOrNull { it.type == "mdia" } ?: continue
+            val trakChildren = children(bytes, trak)
+            val mdia = trakChildren.firstOrNull { it.type == "mdia" } ?: continue
             val mdiaChildren = children(bytes, mdia)
 
             val hdlr = mdiaChildren.firstOrNull { it.type == "hdlr" }
             val handler = hdlr?.let { handlerType(bytes, it) }
             if (handler != "soun") continue
+
+            val trackNumber = trakChildren.firstOrNull { it.type == "tkhd" }
+                ?.let { trackId(bytes, it) }
 
             val language = mdiaChildren.firstOrNull { it.type == "mdhd" }
                 ?.let { languageCode(bytes, it) }
@@ -48,7 +52,8 @@ internal object Mp4MoovAudioParser {
                 language = language,
                 languageBcp47 = bcp47,
                 name = "",
-                codec = codec
+                codec = codec,
+                trackNumber = trackNumber
             )
         }
         return tracks
@@ -124,6 +129,15 @@ internal object Mp4MoovAudioParser {
     // ---------------------------------------------------------------------
     // Field readers
     // ---------------------------------------------------------------------
+
+    private fun trackId(bytes: ByteArray, tkhd: Box): Int? {
+        if (tkhd.contentStart + 4 > tkhd.contentEnd) return null
+        val version = bytes[tkhd.contentStart].toInt() and 0xFF
+        val offset = if (version == 1) tkhd.contentStart + 20 else tkhd.contentStart + 12
+        if (offset + 4 > tkhd.contentEnd) return null
+        val id = readUInt32(bytes, offset)
+        return if (id in 1L..Int.MAX_VALUE.toLong()) id.toInt() else null
+    }
 
     private fun handlerType(bytes: ByteArray, hdlr: Box): String? {
         // full box: version/flags (4) + pre_defined (4) + handler_type (4)

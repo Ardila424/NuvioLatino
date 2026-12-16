@@ -4,6 +4,7 @@ import android.util.Log
 import com.nuvio.tv.core.debrid.DebridProviders
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
 import com.nuvio.tv.core.debrid.DirectDebridResolver
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.streams.parser.HlsPlaylistAudioParser
 import com.nuvio.tv.core.streams.parser.Mp4MoovAudioParser
 import com.nuvio.tv.domain.model.Stream
@@ -37,6 +38,7 @@ sealed class StreamAudioProbeResult {
         val provenance: ProbeProvenance = ProbeProvenance.MKV_EBML
     ) : StreamAudioProbeResult() {
         val hasSpanish: Boolean get() = hasLatino || hasCastellano
+        fun latinoPick(): LatinoTrackPick? = LatinoTrackPicker.pick(tracks)
     }
 
     data object Inconclusive : StreamAudioProbeResult()
@@ -58,7 +60,8 @@ data class ProbeAudioTrack(
     val codec: String,
     val channels: Int? = null,
     val isDefault: Boolean = false,
-    val isForced: Boolean = false
+    val isForced: Boolean = false,
+    val trackNumber: Int? = null
 )
 
 /**
@@ -89,16 +92,22 @@ class StreamAudioProbeService @Inject constructor(
         stream: Stream,
         season: Int? = null,
         episode: Int? = null,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        origin: String = "unknown"
     ): StreamAudioProbeResult = withContext(Dispatchers.IO) {
         val cacheKey = AudioProbeCachePolicy.cacheKey(stream)
+        val eventKey = NuvioEvents.streamKey(stream)
         // "Verify more" asks for a real check: skip cached outcomes (including
         // earlier inconclusive ones) and probe the stream again.
         if (!forceRefresh) {
-            probeCache[cacheKey]?.let { return@withContext it }
+            probeCache[cacheKey]?.let { cached ->
+                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
+                return@withContext cached
+            }
 
             readPersistentCache(cacheKey)?.let { cached ->
                 probeCache[cacheKey] = cached
+                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
                 return@withContext cached
             }
         }
@@ -107,7 +116,7 @@ class StreamAudioProbeService @Inject constructor(
         // so neither the Debrid API nor the CDN range request runs twice.
         var ownsProbe = false
         val newProbe = scope.async(start = CoroutineStart.LAZY) {
-            executeProbe(stream, cacheKey, season, episode, forceRefresh)
+            executeProbe(stream, cacheKey, eventKey, season, episode, forceRefresh, origin)
         }
         val deferred = inFlightMutex.withLock {
             if (!forceRefresh) {
@@ -124,9 +133,10 @@ class StreamAudioProbeService @Inject constructor(
                 newProbe to null
             }
         }
-        deferred.second?.let {
+        deferred.second?.let { cached ->
             newProbe.cancel()
-            return@withContext it
+            emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
+            return@withContext cached
         }
         val active = deferred.first ?: run {
             newProbe.cancel()
@@ -151,32 +161,82 @@ class StreamAudioProbeService @Inject constructor(
     private suspend fun executeProbe(
         stream: Stream,
         cacheKey: String,
+        eventKey: String,
         season: Int?,
         episode: Int?,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        origin: String
     ): StreamAudioProbeResult {
         if (!forceRefresh) {
-            probeCache[cacheKey]?.let { return it }
+            probeCache[cacheKey]?.let { cached ->
+                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
+                return cached
+            }
             readPersistentCache(cacheKey)?.let { cached ->
                 probeCache[cacheKey] = cached
+                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
                 return cached
             }
         }
 
+        val startedAtMs = System.currentTimeMillis()
+        if (NuvioEvents.isEnabled()) {
+            NuvioEvents.emit(
+                "probe_start",
+                "k" to eventKey,
+                "provider" to probeProviderLabel(stream),
+                "origin" to origin
+            )
+        }
+        if (NativeStreamBadgeDetector.hasUncachedDebridMarker(stream)) {
+            NuvioEvents.emit(
+                "invariant_violation",
+                "id" to "probe_uncached",
+                "detail" to "k=$eventKey"
+            )
+        }
+
         val resolution = resolvePlayableUrl(stream, season, episode)
         if (resolution is UrlResolution.RateLimited) {
+            emitProbeVerdict(
+                eventKey,
+                resolution.result,
+                elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                fromCache = false
+            )
             return resolution.result
         }
         val playableUrl = (resolution as? UrlResolution.Resolved)?.url
         if (playableUrl.isNullOrBlank()) {
+            emitProbeVerdict(
+                eventKey,
+                StreamAudioProbeResult.Inconclusive,
+                elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                fromCache = false
+            )
             return StreamAudioProbeResult.Inconclusive
         }
         val cooldownKey = resolution.cooldownKey
 
         remainingCooldownMs(cooldownKey)?.let { remaining ->
-            return StreamAudioProbeResult.RateLimited(
+            val limited = StreamAudioProbeResult.RateLimited(
                 httpCode = 429,
                 retryAfterMs = remaining
+            )
+            emitProbeVerdict(
+                eventKey,
+                limited,
+                elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                fromCache = false
+            )
+            return limited
+        }
+
+        if (remainingCooldownMs(cooldownKey) != null) {
+            NuvioEvents.emit(
+                "invariant_violation",
+                "id" to "probe_in_cooldown",
+                "detail" to "provider=$cooldownKey"
             )
         }
 
@@ -185,19 +245,65 @@ class StreamAudioProbeService @Inject constructor(
         } ?: StreamAudioProbeResult.Inconclusive
         Log.d(TAG, "Probe result for ${stream.addonName}: ${result::class.simpleName}")
 
-        // Cache every terminal outcome. Inconclusive results are cached too so
-        // focus events don't re-probe the same stream over and over. RateLimited
-        // is per-provider and is handled by the cooldown instead.
-        if (result !is StreamAudioProbeResult.RateLimited) {
+        val finalOutcome = if (result !is StreamAudioProbeResult.RateLimited) {
             // A forced re-check that times out must not erase an earlier real verdict.
             val previous = probeCache[cacheKey] ?: readPersistentCache(cacheKey)
             if (result is StreamAudioProbeResult.Inconclusive && previous is StreamAudioProbeResult.Success) {
-                return previous
+                previous
+            } else {
+                probeCache[cacheKey] = result
+                writePersistentCache(cacheKey, result)
+                result
             }
-            probeCache[cacheKey] = result
-            writePersistentCache(cacheKey, result)
+        } else {
+            result
         }
-        return result
+        emitProbeVerdict(
+            eventKey,
+            finalOutcome,
+            elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+            fromCache = false
+        )
+        return finalOutcome
+    }
+
+    private suspend fun probeProviderLabel(stream: Stream): String {
+        val directUrl = stream.getStreamUrl()
+        if (!directUrl.isNullOrBlank()) {
+            return stream.clientResolve?.service ?: "http"
+        }
+        val resolvable = stream.asTorboxCacheUnknownResolvable()
+        return directDebridResolver.activeProviderIdFor(resolvable)
+            ?: stream.clientResolve?.service
+            ?: "debrid"
+    }
+
+    private fun emitProbeVerdict(
+        eventKey: String,
+        result: StreamAudioProbeResult,
+        elapsedMs: Long,
+        fromCache: Boolean
+    ) {
+        val resultName = when (result) {
+            is StreamAudioProbeResult.Success -> when {
+                result.hasLatino -> "latino"
+                result.hasCastellano -> "castellano"
+                else -> "no_latino"
+            }
+            StreamAudioProbeResult.Inconclusive -> "inconclusive"
+            is StreamAudioProbeResult.RateLimited -> "rate_limited"
+        }
+        val success = result as? StreamAudioProbeResult.Success
+        NuvioEvents.emit(
+            "probe_verdict",
+            "k" to eventKey,
+            "result" to resultName,
+            "provenance" to success?.provenance?.name,
+            "tracks" to success?.tracks?.size,
+            "latinoTrack" to success?.latinoPick()?.let { it.trackNumber ?: it.ordinal },
+            "ms" to elapsedMs,
+            "fromCache" to fromCache
+        )
     }
 
     /** Stored verdict only: never touches the network or the debrid API. */
@@ -236,10 +342,16 @@ class StreamAudioProbeService @Inject constructor(
         return remaining
     }
 
-    private fun recordCooldown(providerKey: String, durationMs: Long) {
+    private fun recordCooldown(providerKey: String, durationMs: Long, httpCode: Int = 429) {
         if (durationMs <= 0L) return
         val newUntil = System.currentTimeMillis() + durationMs
         cooldownsUntilMs.merge(providerKey, newUntil) { old, incoming -> maxOf(old, incoming) }
+        NuvioEvents.emit(
+            "cooldown_start",
+            "provider" to providerKey,
+            "ms" to durationMs,
+            "http" to httpCode
+        )
     }
 
     private fun probeUrl(url: String, cooldownKey: String): StreamAudioProbeResult {
@@ -328,7 +440,7 @@ class StreamAudioProbeService @Inject constructor(
                             outcome = outcome,
                             retryAfterHeader = response.header("Retry-After")
                         )
-                        recordCooldown(cooldownKey, cooldown)
+                        recordCooldown(cooldownKey, cooldown, response.code)
                         Log.w(TAG, "Probe stopped ($cooldownKey): HTTP ${response.code}, cooldown ${cooldown}ms")
                         return HeaderFetch(
                             bytes = null,
@@ -388,6 +500,7 @@ class StreamAudioProbeService @Inject constructor(
             if (elId == 0xAE) { // TrackEntry
                 var tPos = contentPos
                 var tType = 0
+                var trackNumber: Int? = null
                 var lang = ""
                 var bcp = ""
                 var name = ""
@@ -405,6 +518,13 @@ class StreamAudioProbeService @Inject constructor(
                     if (subLen < 0) break
 
                     when (subId) {
+                        0xD7 -> { // TrackNumber
+                            var v = 0
+                            for (i in 0 until subLen) {
+                                v = (v shl 8) or (buffer[subContent + i].toInt() and 0xFF)
+                            }
+                            trackNumber = v.takeIf { it > 0 }
+                        }
                         0x83 -> { // TrackType
                             var v = 0
                             for (i in 0 until subLen) {
@@ -453,7 +573,8 @@ class StreamAudioProbeService @Inject constructor(
                             codec = codec.trim(),
                             channels = channels,
                             isDefault = isDefault,
-                            isForced = isForced
+                            isForced = isForced,
+                            trackNumber = trackNumber
                         )
                     )
                 }
@@ -630,7 +751,7 @@ class StreamAudioProbeService @Inject constructor(
             is DirectDebridResolveResult.RateLimited -> {
                 val cooldown = resolveResult.retryAfterMs
                     ?: ProbeHttpPolicy.defaultCooldownMs(ProbeHttpPolicy.classify(resolveResult.httpCode))
-                recordCooldown(resolveResult.providerId, cooldown)
+                recordCooldown(resolveResult.providerId, cooldown, resolveResult.httpCode)
                 Log.w(TAG, "Debrid API stopped (${resolveResult.providerId}): HTTP ${resolveResult.httpCode}, cooldown ${cooldown}ms")
                 UrlResolution.RateLimited(
                     StreamAudioProbeResult.RateLimited(resolveResult.httpCode, cooldown),
