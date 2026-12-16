@@ -35,7 +35,9 @@ sealed class StreamAudioProbeResult {
         val hasCastellano: Boolean,
         val detectedLanguages: List<String>,
         val tracks: List<ProbeAudioTrack> = emptyList(),
-        val provenance: ProbeProvenance = ProbeProvenance.MKV_EBML
+        val provenance: ProbeProvenance = ProbeProvenance.MKV_EBML,
+        val probedAtMs: Long? = null,
+        val fromCache: Boolean = false
     ) : StreamAudioProbeResult() {
         val hasSpanish: Boolean get() = hasLatino || hasCastellano
         fun latinoPick(): LatinoTrackPick? = LatinoTrackPicker.pick(tracks)
@@ -83,6 +85,7 @@ class StreamAudioProbeService @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probeCache = ConcurrentHashMap<String, StreamAudioProbeResult>()
+    private val packCache = ConcurrentHashMap<String, StreamAudioProbeResult.Success>()
     private val cooldownsUntilMs = ConcurrentHashMap<String, Long>()
     private val providerBudget = ProviderProbeBudget()
     private val inFlightMutex = Mutex()
@@ -101,14 +104,16 @@ class StreamAudioProbeService @Inject constructor(
         // earlier inconclusive ones) and probe the stream again.
         if (!forceRefresh) {
             probeCache[cacheKey]?.let { cached ->
-                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
-                return@withContext cached
+                val marked = cached.markAsFromCache()
+                emitProbeVerdict(eventKey, marked, elapsedMs = 0L, fromCache = true)
+                return@withContext marked
             }
 
             readPersistentCache(cacheKey)?.let { cached ->
-                probeCache[cacheKey] = cached
-                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
-                return@withContext cached
+                val marked = cached.markAsFromCache()
+                probeCache[cacheKey] = marked
+                emitProbeVerdict(eventKey, marked, elapsedMs = 0L, fromCache = true)
+                return@withContext marked
             }
         }
 
@@ -135,8 +140,9 @@ class StreamAudioProbeService @Inject constructor(
         }
         deferred.second?.let { cached ->
             newProbe.cancel()
-            emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
-            return@withContext cached
+            val marked = cached.markAsFromCache()
+            emitProbeVerdict(eventKey, marked, elapsedMs = 0L, fromCache = true)
+            return@withContext marked
         }
         val active = deferred.first ?: run {
             newProbe.cancel()
@@ -158,6 +164,9 @@ class StreamAudioProbeService @Inject constructor(
         }
     }
 
+    private fun StreamAudioProbeResult.markAsFromCache(): StreamAudioProbeResult =
+        if (this is StreamAudioProbeResult.Success && !fromCache) copy(fromCache = true) else this
+
     private suspend fun executeProbe(
         stream: Stream,
         cacheKey: String,
@@ -169,13 +178,15 @@ class StreamAudioProbeService @Inject constructor(
     ): StreamAudioProbeResult {
         if (!forceRefresh) {
             probeCache[cacheKey]?.let { cached ->
-                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
-                return cached
+                val marked = cached.markAsFromCache()
+                emitProbeVerdict(eventKey, marked, elapsedMs = 0L, fromCache = true)
+                return marked
             }
             readPersistentCache(cacheKey)?.let { cached ->
-                probeCache[cacheKey] = cached
-                emitProbeVerdict(eventKey, cached, elapsedMs = 0L, fromCache = true)
-                return cached
+                val marked = cached.markAsFromCache()
+                probeCache[cacheKey] = marked
+                emitProbeVerdict(eventKey, marked, elapsedMs = 0L, fromCache = true)
+                return marked
             }
         }
 
@@ -252,7 +263,7 @@ class StreamAudioProbeService @Inject constructor(
                 previous
             } else {
                 probeCache[cacheKey] = result
-                writePersistentCache(cacheKey, result)
+                writePersistentCache(stream, cacheKey, result)
                 result
             }
         } else {
@@ -312,6 +323,22 @@ class StreamAudioProbeService @Inject constructor(
         probeCache[cacheKey] ?: readPersistentCache(cacheKey)?.also { probeCache[cacheKey] = it }
     }
 
+    /** Pack-level inherited verdict for episodes (same infoHash, different fileIdx/size). Never touches network. */
+    suspend fun inheritedPackResult(stream: Stream, season: Int?): StreamAudioProbeResult.Success? =
+        withContext(Dispatchers.IO) {
+            if (season == null) return@withContext null
+            val infoHash = stream.getEffectiveInfoHash()?.lowercase()?.takeIf { it.isNotBlank() }
+                ?: return@withContext null
+            if (cachedProbeResult(stream) != null) return@withContext null
+            packCache[infoHash] ?: runCatching {
+                audioProbeCache.getPack(infoHash)
+            }.getOrNull()?.let { stored ->
+                val marked = if (stored.fromCache) stored else stored.copy(fromCache = true)
+                packCache[infoHash] = marked
+                marked
+            }
+        }
+
     private suspend fun readPersistentCache(cacheKey: String): StreamAudioProbeResult? =
         try {
             audioProbeCache.get(cacheKey)
@@ -322,9 +349,19 @@ class StreamAudioProbeService @Inject constructor(
             null
         }
 
-    private suspend fun writePersistentCache(cacheKey: String, result: StreamAudioProbeResult) {
+    private suspend fun writePersistentCache(
+        stream: Stream,
+        cacheKey: String,
+        result: StreamAudioProbeResult
+    ) {
         try {
             audioProbeCache.put(cacheKey, result)
+            if (result is StreamAudioProbeResult.Success) {
+                stream.getEffectiveInfoHash()?.lowercase()?.takeIf { it.isNotBlank() }?.let { infoHash ->
+                    packCache[infoHash] = result.copy(fromCache = true)
+                    audioProbeCache.putPack(infoHash, result)
+                }
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -632,7 +669,9 @@ class StreamAudioProbeService @Inject constructor(
             hasCastellano = hasCastellano,
             detectedLanguages = distinctDetected,
             tracks = tracks,
-            provenance = provenance
+            provenance = provenance,
+            probedAtMs = System.currentTimeMillis(),
+            fromCache = false
         )
     }
 

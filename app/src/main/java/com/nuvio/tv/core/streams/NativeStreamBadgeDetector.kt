@@ -290,6 +290,36 @@ object NativeStreamBadgeDetector {
         return audioCandidateTexts(stream).any { EXPLICIT_LATINO_REGEX.containsMatchIn(it) }
     }
 
+    internal fun findExplicitLatinoMarker(stream: Stream): String? {
+        if (stream.badges.any { it.name.startsWith("🚫 Sin Latino") }) return null
+        if (hasExplicitLanguagesWithoutSpanish(stream)) return null
+        if (hasExplicitFlagsWithoutSpanish(stream)) return null
+
+        val explicitRegions = setOf(
+            "la", "lat", "latam", "latin", "latino", "es-419", "es419",
+            "es-mx", "es-ar", "es-co", "es-cl", "es-pe", "es-ve", "es-ec",
+            "es-us", "es-la", "es-005", "mx", "mexico", "méxico", "arg"
+        )
+        val parsedLangs = stream.clientResolve?.stream?.raw?.parsed?.languages.orEmpty()
+        parsedLangs.firstOrNull { it.lowercase() in explicitRegions }?.let { return it }
+
+        for (candidate in audioCandidateTexts(stream)) {
+            val match = EXPLICIT_LATINO_REGEX.find(candidate)
+            if (match != null) {
+                return match.groupValues[2].trim().takeIf { it.isNotEmpty() } ?: match.value.trim()
+            }
+        }
+        val text = audioCandidateTexts(stream).joinToString(" ")
+        if (text.contains("🇲🇽")) return "🇲🇽"
+        for (candidate in audioCandidateTexts(stream)) {
+            val match = LATINO_REGEX.find(candidate)
+            if (match != null) {
+                return match.groupValues[2].trim().takeIf { it.isNotEmpty() } ?: match.value.trim()
+            }
+        }
+        return null
+    }
+
     /**
      * True only when the audio metadata explicitly names Spain/Castilian.
      * Generic "spa"/"es" does not count: if the same release also says Latino,

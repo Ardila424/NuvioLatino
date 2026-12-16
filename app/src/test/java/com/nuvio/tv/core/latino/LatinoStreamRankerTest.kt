@@ -124,6 +124,39 @@ class LatinoStreamRankerTest {
         assertTrue(LatinoStreamRanker.remuxProbePriority(multi) > LatinoStreamRanker.remuxProbePriority(plain))
     }
 
+    @Test
+    fun `remuxProbeScore boosts latino-heavy group while keeping explicit latino marker on top`() {
+        val explicitLatino = stream(name = "Movie 2160p REMUX Latino-OTHER")
+        val neutralGoodGroup = stream(name = "Movie 2160p REMUX-GOODGRP")
+        val neutralBadGroup = stream(name = "Movie 2160p REMUX-BADGRP")
+        val stats = mapOf(
+            "goodgrp" to ReleaseGroupLatinoStats.GroupStat(latino = 8, noLatino = 0),
+            "badgrp" to ReleaseGroupLatinoStats.GroupStat(latino = 0, noLatino = 8)
+        )
+
+        val explicitScore = LatinoStreamRanker.remuxProbeScore(explicitLatino, stats = stats)
+        val goodScore = LatinoStreamRanker.remuxProbeScore(neutralGoodGroup, stats = stats)
+        val badScore = LatinoStreamRanker.remuxProbeScore(neutralBadGroup, stats = stats)
+
+        assertTrue(explicitScore > goodScore)
+        assertTrue(goodScore > badScore)
+    }
+
+    @Test
+    fun `inherited pack badge is not counted as verified latino and boosts remuxProbeScore`() {
+        val inherited = stream(
+            name = "Show S01E02 2160p REMUX",
+            badges = listOf(StreamBadge(name = "🇲🇽 LATINO (heredado)"))
+        )
+        val plain = stream(name = "Show S01E02 2160p REMUX")
+
+        assertFalse(LatinoStreamRanker.hasVerifiedLatinoBadge(inherited))
+        assertTrue(
+            LatinoStreamRanker.remuxProbeScore(inherited, isInheritedPack = true) >
+                LatinoStreamRanker.remuxProbeScore(plain, isInheritedPack = false)
+        )
+    }
+
     private fun stream(
         name: String = "Movie 1080p",
         quality: String? = null,

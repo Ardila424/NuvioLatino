@@ -27,7 +27,16 @@ internal fun PlayerRuntimeController.startInitialPlaybackIfNeeded() {
         scope.launch(kotlinx.coroutines.NonCancellable) {
             val existingFilename = bingeGroupCacheDataStore.getFilename(cid)
             val existingInfoHash = bingeGroupCacheDataStore.getInfoHash(cid)
-            bingeGroupCacheDataStore.replace(cid, bg, existingFilename, existingInfoHash)
+            val existingReleaseGroup = bingeGroupCacheDataStore.getReleaseGroup(cid)
+            val existingService = bingeGroupCacheDataStore.getService(cid)
+            bingeGroupCacheDataStore.replace(
+                cid,
+                bg,
+                existingFilename,
+                existingInfoHash,
+                existingReleaseGroup,
+                existingService
+            )
         }
     }
 

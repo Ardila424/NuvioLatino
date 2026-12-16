@@ -1,6 +1,9 @@
 package com.nuvio.tv.core.player
 
 import com.nuvio.tv.core.build.AppFeaturePolicy
+import com.nuvio.tv.core.diagnostics.NuvioEvents
+import com.nuvio.tv.core.latino.LatinoStreamRanker
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.usenet.BuiltInUsenetService
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
@@ -110,7 +113,8 @@ object StreamAutoPlaySelector {
         selectedPlugins: Set<String>,
         preferredBingeGroup: String? = null,
         preferBingeGroupInSelection: Boolean = false,
-        bingeGroupOnly: Boolean = false
+        bingeGroupOnly: Boolean = false,
+        preferredReleaseGroup: String? = null
     ): Stream? {
         if (streams.isEmpty()) return null
 
@@ -148,10 +152,47 @@ object StreamAutoPlaySelector {
         if (preferBingeGroupInSelection && targetBingeGroup.isNotEmpty()) {
             val bingeGroupMatch = selectBingeGroupMatch(streams, targetBingeGroup)
             if (bingeGroupMatch != null) return bingeGroupMatch
-            // When bingeGroupOnly is set (MANUAL mode with only binge-group
-            // preference enabled), don't fall back to a non-matching stream —
-            // return null so the caller shows the stream picker instead.
-            if (bingeGroupOnly) return null
+        }
+
+        val targetReleaseGroup = preferredReleaseGroup
+            ?.lowercase()
+            ?.replace(" ", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (targetReleaseGroup != null) {
+            val playableVisible = streams.filter { !it.isExternal() && isPlayable(it) }
+            val sameGroupLatino = playableVisible.firstOrNull { stream ->
+                ReleaseGroupLatinoStats.groupOf(stream) == targetReleaseGroup &&
+                    LatinoStreamRanker.hasVerifiedLatinoBadge(stream)
+            }
+            if (sameGroupLatino != null) {
+                NuvioEvents.emit(
+                    "release_continuity",
+                    "group" to targetReleaseGroup,
+                    "matched" to true,
+                    "step" to "group_latino"
+                )
+                return sameGroupLatino
+            }
+            val sameGroupFallback = playableVisible.firstOrNull { stream ->
+                ReleaseGroupLatinoStats.groupOf(stream) == targetReleaseGroup &&
+                    !LatinoStreamRanker.isVerifiedNoLatino(stream)
+            }
+            if (sameGroupFallback != null) {
+                NuvioEvents.emit(
+                    "release_continuity",
+                    "group" to targetReleaseGroup,
+                    "matched" to true,
+                    "step" to "group_unverified"
+                )
+                return sameGroupFallback
+            }
+            NuvioEvents.emit(
+                "release_continuity",
+                "group" to targetReleaseGroup,
+                "matched" to false,
+                "step" to "miss"
+            )
         }
 
         if (bingeGroupOnly) return null

@@ -5,8 +5,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.streams.ReleaseNameValues
 import com.nuvio.tv.core.util.AppLanguage
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
@@ -664,9 +666,15 @@ private fun PlayerRuntimeController.applySelectedStreamState(
         ?: LatinoAudioHints.take(playbackRequest.url)
     if (pendingLatinoAudioHint == null && AppLanguage.isSpanish()) {
         val targetUrl = playbackRequest.url
+        val targetSeason = currentSeason
         scope.launch {
-            val cached = streamAudioProbeService?.cachedProbeResult(stream) ?: return@launch
-            val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return@launch
+            val cached = streamAudioProbeService?.cachedProbeResult(stream)
+            val hint = when {
+                cached != null -> LatinoAudioHints.fromProbeResult(stream, cached, inherited = false)
+                targetSeason != null -> streamAudioProbeService?.inheritedPackResult(stream, targetSeason)
+                    ?.let { pack -> LatinoAudioHints.fromProbeResult(stream, pack, inherited = true) }
+                else -> null
+            } ?: return@launch
             if (currentStreamUrl == targetUrl &&
                 pendingLatinoAudioHint == null &&
                 !latinoAudioHintResolvedForCurrentMedia
@@ -717,16 +725,28 @@ private fun PlayerRuntimeController.applyStreamMetadata(stream: Stream) {
     currentVideoWidth = null
     currentVideoHeight = null
     currentVideoBitrate = null
-    persistBingeGroup(stream.behaviorHints?.bingeGroup, stream.behaviorHints?.filename, stream.infoHash)
+    persistBingeGroup(
+        bingeGroup = stream.behaviorHints?.bingeGroup,
+        filename = stream.behaviorHints?.filename,
+        infoHash = stream.getEffectiveInfoHash(),
+        releaseGroup = ReleaseGroupLatinoStats.groupOf(stream),
+        service = stream.clientResolve?.service
+    )
 }
 
 // Persist binge group per content so subsequent episode plays
 // (from CW, Details, or next-episode) can reuse the same source group.
-private fun PlayerRuntimeController.persistBingeGroup(bingeGroup: String?, filename: String? = null, infoHash: String? = null) {
+private fun PlayerRuntimeController.persistBingeGroup(
+    bingeGroup: String?,
+    filename: String? = null,
+    infoHash: String? = null,
+    releaseGroup: String? = null,
+    service: String? = null
+) {
     val cid = contentId
     if (cid != null) {
         scope.launch(kotlinx.coroutines.NonCancellable) {
-            bingeGroupCacheDataStore.replace(cid, bingeGroup, filename, infoHash)
+            bingeGroupCacheDataStore.replace(cid, bingeGroup, filename, infoHash, releaseGroup, service)
         }
     }
 }
@@ -2203,6 +2223,13 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             // finishes, so the waiting code below resumes without polling.
             val searchSettled = CompletableDeferred<Unit>()
 
+            val currentReleaseGroup = currentFilename
+                ?.let { ReleaseNameValues.releaseGroup(it) }
+                ?.lowercase()
+                ?.replace(" ", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
             fun trySelectStream(data: List<AddonStreams>): Stream? {
                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                     data.withoutAddonsWhenContinuingPlugin(currentStreamBingeGroup),
@@ -2224,12 +2251,21 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         null
                     },
                     preferBingeGroupInSelection = playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode,
-                    bingeGroupOnly = bingeGroupOnlyManualMode
+                    bingeGroupOnly = bingeGroupOnlyManualMode,
+                    preferredReleaseGroup = if (playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode) {
+                        currentReleaseGroup
+                    } else {
+                        null
+                    }
                 )
             }
 
             fun tryBingeGroupOnly(data: List<AddonStreams>): Stream? {
-                if (currentStreamBingeGroup == null || !playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode) return null
+                if ((currentStreamBingeGroup == null && currentReleaseGroup == null) ||
+                    !playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode
+                ) {
+                    return null
+                }
                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                     data.withoutAddonsWhenContinuingPlugin(currentStreamBingeGroup),
                     sourceOrder,
@@ -2244,7 +2280,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     nextSeason = nextVideo.season,
                     nextEpisode = nextVideo.episode ?: 0
                 ) ?: currentFilename?.takeIf { it.isNotBlank() }
-                if (nextFilename != null) {
+                if (nextFilename != null && currentStreamBingeGroup != null) {
                     val bingeAndFilename = StreamAutoPlaySelector.selectEarlyBingeGroupMatch(
                         allStreams.filter { stream ->
                             !stream.isExternal() &&
@@ -2256,7 +2292,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     )
                     if (bingeAndFilename != null) return bingeAndFilename
                 }
-                // Early fallback: binge group alone
+                // Early fallback: binge group alone, then preferred release group
                 return StreamAutoPlaySelector.selectAutoPlayStream(
                     streams = allStreams,
                     mode = effectiveMode,
@@ -2266,8 +2302,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     selectedAddons = effectiveSelectedAddons,
                     selectedPlugins = effectiveSelectedPlugins,
                     preferredBingeGroup = currentStreamBingeGroup,
-                    preferBingeGroupInSelection = true,
-                    bingeGroupOnly = true
+                    preferBingeGroupInSelection = currentStreamBingeGroup != null,
+                    bingeGroupOnly = true,
+                    preferredReleaseGroup = currentReleaseGroup
                 )
             }
 
@@ -2585,8 +2622,13 @@ private suspend fun PlayerRuntimeController.registerLatinoAudioHintForStream(
 ) {
     if (!AppLanguage.isSpanish()) return
     val url = targetUrl?.takeIf { it.isNotBlank() } ?: return
-    val cached = streamAudioProbeService?.cachedProbeResult(stream) ?: return
-    val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return
+    val cached = streamAudioProbeService?.cachedProbeResult(stream)
+    val hint = when {
+        cached != null -> LatinoAudioHints.fromProbeResult(stream, cached, inherited = false)
+        currentSeason != null -> streamAudioProbeService?.inheritedPackResult(stream, currentSeason)
+            ?.let { pack -> LatinoAudioHints.fromProbeResult(stream, pack, inherited = true) }
+        else -> null
+    } ?: return
     LatinoAudioHints.put(url, hint)
 }
 

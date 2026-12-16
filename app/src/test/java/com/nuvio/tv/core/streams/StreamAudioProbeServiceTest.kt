@@ -24,9 +24,15 @@ class StreamAudioProbeServiceTest {
 
     private class FakeAudioProbeCache : AudioProbeCache {
         val entries = mutableMapOf<String, StreamAudioProbeResult>()
+        val packEntries = mutableMapOf<String, StreamAudioProbeResult.Success>()
         override suspend fun get(cacheKey: String): StreamAudioProbeResult? = entries[cacheKey]
         override suspend fun put(cacheKey: String, result: StreamAudioProbeResult) {
             entries[cacheKey] = result
+        }
+        override suspend fun getPack(infoHash: String): StreamAudioProbeResult.Success? =
+            packEntries[infoHash.lowercase()]
+        override suspend fun putPack(infoHash: String, result: StreamAudioProbeResult.Success) {
+            packEntries[infoHash.lowercase()] = result
         }
     }
 
@@ -464,6 +470,47 @@ class StreamAudioProbeServiceTest {
         assertEquals(1, parsed.size)
         assertEquals(3, parsed.first().trackNumber)
         assertEquals("Latino", parsed.first().name)
+    }
+
+    @Test
+    fun `inheritedPackResult shares verdict across pack episodes only when season is present and key not cached`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setBody(Buffer().write(ebmlHeader + buildMkvTracksElement()))
+            )
+
+            val service = newService()
+            val ep1 = httpStream(server.url("/ep1.mkv").toString()).copy(
+                infoHash = "PACKHASH123",
+                fileIdx = 0,
+                behaviorHints = com.nuvio.tv.domain.model.StreamBehaviorHints(
+                    notWebReady = null,
+                    bingeGroup = null,
+                    countryWhitelist = null,
+                    proxyHeaders = null,
+                    videoSize = 10_000_000L
+                )
+            )
+            val ep2SamePack = ep1.copy(
+                url = server.url("/ep2.mkv").toString(),
+                fileIdx = 1,
+                behaviorHints = ep1.behaviorHints?.copy(videoSize = 11_000_000L)
+            )
+
+            val probeRes = service.probeStreamAudio(ep1, season = 1, episode = 1)
+            assertTrue(probeRes is StreamAudioProbeResult.Success)
+
+            // Movie (season == null) does not inherit pack verdict
+            assertEquals(null, service.inheritedPackResult(ep2SamePack, season = null))
+            // Already-cached episode 1 does not fall back to inherited
+            assertEquals(null, service.inheritedPackResult(ep1, season = 1))
+            // Episode 2 of the same pack inherits without hitting network
+            val inherited = service.inheritedPackResult(ep2SamePack, season = 1)
+            assertTrue(inherited != null && inherited.hasLatino)
+            assertEquals(1, server.requestCount)
+        }
     }
 
     private fun mp4WithAudio(language: String, codec: String): ByteArray {

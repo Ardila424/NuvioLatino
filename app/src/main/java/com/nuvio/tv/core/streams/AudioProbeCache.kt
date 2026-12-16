@@ -13,6 +13,8 @@ import java.security.MessageDigest
 interface AudioProbeCache {
     suspend fun get(cacheKey: String): StreamAudioProbeResult?
     suspend fun put(cacheKey: String, result: StreamAudioProbeResult)
+    suspend fun getPack(infoHash: String): StreamAudioProbeResult.Success? = null
+    suspend fun putPack(infoHash: String, result: StreamAudioProbeResult.Success) {}
 }
 
 /**

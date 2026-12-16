@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.container.NalUnitUtil
 import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.player.FrameRateUtils
+import com.nuvio.tv.core.streams.ReleaseNameValues
 import com.nuvio.tv.core.util.AppLanguage
 import com.nuvio.tv.data.local.AVAILABLE_SUBTITLE_LANGUAGES
 import com.nuvio.tv.data.local.InternalPlayerEngine
@@ -1182,10 +1183,8 @@ internal fun PlayerRuntimeController.applyPersistedTrackPreference(
         }
         is PlayerRuntimeController.RememberedSubtitleSelection.Addon -> {
             val state = _uiState.value
-            // Only restore addon subtitle on exact match (same addon + same track ID).
-            // Looser matches (same addon + same language, or any addon + same language)
-            // should NOT override the normal auto-selection logic which prefers embedded
-            // tracks over addon subtitles.
+            // Exact match (same addon + same track ID) restores explicitly; for episodes,
+            // flexible continuity matching stays strictly within the same addon and language family.
             val addonMatch = state.addonSubtitles.firstOrNull { subtitle ->
                 subtitle.addonName == subtitleSelection.addonName && subtitle.id == subtitleSelection.id
             }
@@ -1239,19 +1238,50 @@ internal fun PlayerRuntimeController.applyPersistedTrackPreference(
                     isUserExplicitSubtitleSelection = true
                     subtitleAddonRestoredByPersistedPreference = true
                 } else {
-                    logSwitchTrace(
-                        stage = "restore-subtitle-addon",
-                        message = "result=no-exact-match targetAddonId=${subtitleSelection.id} targetLang=${subtitleSelection.language} " +
-                            "addonPool=${state.addonSubtitles.size}, falling back to auto-selection"
+                    val isEpisode = currentSeason != null && currentEpisode != null
+                    val videoReleaseGroup = currentFilename?.let { ReleaseNameValues.releaseGroup(it) }
+                    val continuityMatch = SubtitleContinuityMatcher.pick(
+                        candidates = state.addonSubtitles,
+                        remembered = subtitleSelection,
+                        videoReleaseGroup = videoReleaseGroup,
+                        isEpisode = isEpisode
                     )
-                    // Clear the persisted subtitle preference so tryAutoSelectPreferredSubtitleFromAvailableTracks
-                    // can run its normal logic (prefer embedded over addon).
-                    updatedPending = updatedPending.copy(subtitle = null)
-                    // Reset auto-select flag in case it was set during the defer
-                    // phase — allows tryAutoSelect to pick an embedded track.
-                    autoSubtitleSelected = false
-                    isUserExplicitSubtitleSelection = false
-                    subtitleAddonRestoredByPersistedPreference = false
+                    if (continuityMatch != null) {
+                        Log.d(
+                            PlayerRuntimeController.TAG,
+                            "Subtitle continuity matched lang=${continuityMatch.lang} id=${continuityMatch.id} addon=${continuityMatch.addonName}"
+                        )
+                        if (NuvioEvents.isEnabled()) {
+                            NuvioEvents.emit(
+                                "subtitle_continuity",
+                                "addon" to continuityMatch.addonName,
+                                "group" to SubtitleContinuityMatcher.extractReleaseGroup(continuityMatch),
+                                "step" to "addon_continuity"
+                            )
+                        }
+                        autoSubtitleSelected = true
+                        isUserExplicitSubtitleSelection = false
+                        subtitleAddonRestoredByPersistedPreference = false
+                        pendingRestoredAddonSubtitle = continuityMatch
+                        selectAddonSubtitle(continuityMatch)
+                        maybeRunAutomaticSubtitleSync(continuityMatch)
+                        updatedAddonSubtitle = continuityMatch
+                        updatedPending = updatedPending.copy(subtitle = null)
+                    } else {
+                        logSwitchTrace(
+                            stage = "restore-subtitle-addon",
+                            message = "result=no-exact-match targetAddonId=${subtitleSelection.id} targetLang=${subtitleSelection.language} " +
+                                "addonPool=${state.addonSubtitles.size}, falling back to auto-selection"
+                        )
+                        // Clear the persisted subtitle preference so tryAutoSelectPreferredSubtitleFromAvailableTracks
+                        // can run its normal logic (prefer embedded over addon).
+                        updatedPending = updatedPending.copy(subtitle = null)
+                        // Reset auto-select flag in case it was set during the defer
+                        // phase — allows tryAutoSelect to pick an embedded track.
+                        autoSubtitleSelected = false
+                        isUserExplicitSubtitleSelection = false
+                        subtitleAddonRestoredByPersistedPreference = false
+                    }
                 }
             }
         }
@@ -1932,10 +1962,25 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
         return
     }
 
+    val videoReleaseGroup = if (currentSeason != null && currentEpisode != null) {
+        currentFilename?.let { ReleaseNameValues.releaseGroup(it) }
+            ?.lowercase(Locale.ROOT)
+            ?.replace(" ", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    } else null
+    val prioritizedAddonSubtitles = if (videoReleaseGroup != null) {
+        state.addonSubtitles.sortedByDescending { sub ->
+            if (SubtitleContinuityMatcher.extractReleaseGroup(sub) == videoReleaseGroup) 1 else 0
+        }
+    } else {
+        state.addonSubtitles
+    }
+
     val addonMatch = run {
         // Try each target in priority order so primary language is preferred over secondary.
         for (target in targets) {
-            val match = state.addonSubtitles.firstOrNull { subtitle ->
+            val match = prioritizedAddonSubtitles.firstOrNull { subtitle ->
                 (!useForcedSubtitles || !addonSubtitleIsForced(subtitle)) &&
                     PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target)
             }
@@ -1950,7 +1995,7 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
         }
         // Family fallback: accepts regional variants (e.g. generic "spa" for "es-419").
         for (target in targets) {
-            val match = state.addonSubtitles.firstOrNull { subtitle ->
+            val match = prioritizedAddonSubtitles.firstOrNull { subtitle ->
                 (!useForcedSubtitles || !addonSubtitleIsForced(subtitle)) &&
                     PlayerSubtitleUtils.matchesLanguageFamily(subtitle.lang, target)
             }

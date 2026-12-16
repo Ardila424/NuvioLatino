@@ -1,0 +1,130 @@
+package com.nuvio.tv.ui.screens.stream
+
+import com.nuvio.tv.core.streams.ProbeAudioTrack
+import com.nuvio.tv.core.streams.ProbeProvenance
+import com.nuvio.tv.core.streams.Reason
+import com.nuvio.tv.core.streams.StreamAudioProbeResult
+import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamBehaviorHints
+import com.nuvio.tv.domain.model.StreamClientResolve
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VerdictExplainerTest {
+
+    @Test
+    fun `probed level lists tracks and marks chosen latino track`() {
+        val stream = baseStream(name = "[TB] Movie.2024.REMUX", service = "torbox")
+        val probed = StreamAudioProbeResult.Success(
+            hasLatino = true,
+            hasCastellano = true,
+            detectedLanguages = listOf("en", "es-es", "es-419"),
+            tracks = listOf(
+                ProbeAudioTrack("eng", "en", "English", "A_TRUEHD", channels = 8, trackNumber = 1),
+                ProbeAudioTrack("spa", "es-es", "Castellano", "A_AC3", channels = 6, trackNumber = 2),
+                ProbeAudioTrack("spa", "es-419", "Latino", "A_AC3", channels = 6, trackNumber = 3)
+            ),
+            provenance = ProbeProvenance.MKV_EBML,
+            probedAtMs = 1_700_000_000_000L
+        )
+
+        val explanation = VerdictExplainer.explain(stream, cached = probed)
+
+        assertEquals(VerdictLevel.PROBED, explanation.level)
+        assertEquals(ProbeProvenance.MKV_EBML, explanation.provenance)
+        assertEquals("torbox", explanation.provider)
+        assertEquals(1_700_000_000_000L, explanation.probedAtMs)
+        assertEquals(3, explanation.trackLines.size)
+        assertEquals(Reason.CLASSIFIED, explanation.latinoPick?.reason)
+        assertTrue(explanation.trackLines[2].contains("▶ se reproducirá"))
+        assertTrue(!explanation.trackLines[1].contains("▶ se reproducirá"))
+    }
+
+    @Test
+    fun `inherited pack level uses inherited tracks when cached probe is absent`() {
+        val stream = baseStream(name = "Series.S01E02.REMUX", service = "torbox")
+        val inherited = StreamAudioProbeResult.Success(
+            hasLatino = true,
+            hasCastellano = false,
+            detectedLanguages = listOf("es-419"),
+            tracks = listOf(
+                ProbeAudioTrack("spa", "es-419", "Latino", "A_EAC3", channels = 6, trackNumber = 2)
+            ),
+            provenance = ProbeProvenance.MKV_EBML,
+            probedAtMs = 1_700_000_000_000L
+        )
+
+        val explanation = VerdictExplainer.explain(stream, cached = null, inherited = inherited)
+
+        assertEquals(VerdictLevel.INHERITED_PACK, explanation.level)
+        assertEquals(1, explanation.trackLines.size)
+        assertTrue(explanation.trackLines[0].contains("▶ se reproducirá"))
+    }
+
+    @Test
+    fun `by name level detects explicit marker`() {
+        val stream = baseStream(name = "Movie.2024.1080p.LATAM.WEB-DL", service = "torbox")
+
+        val explanation = VerdictExplainer.explain(stream, cached = null)
+
+        assertEquals(VerdictLevel.BY_NAME, explanation.level)
+        assertEquals(ProbeProvenance.NAME_HEURISTIC, explanation.provenance)
+        assertNotNull(explanation.nameMarker)
+        assertTrue(explanation.trackLines.isEmpty())
+    }
+
+    @Test
+    fun `none level when no probe, pack, or name marker exists`() {
+        val stream = baseStream(name = "Movie.2024.1080p.English.WEB-DL", service = null)
+
+        val explanation = VerdictExplainer.explain(stream, cached = null)
+
+        assertEquals(VerdictLevel.NONE, explanation.level)
+        assertNull(explanation.provenance)
+        assertNull(explanation.nameMarker)
+        assertTrue(explanation.trackLines.isEmpty())
+    }
+
+    private fun baseStream(name: String, service: String?) = Stream(
+        name = name,
+        title = null,
+        description = null,
+        url = "https://cdn.example/video.mkv",
+        ytId = null,
+        infoHash = null,
+        fileIdx = null,
+        externalUrl = null,
+        behaviorHints = StreamBehaviorHints(
+            notWebReady = null,
+            bingeGroup = null,
+            countryWhitelist = null,
+            proxyHeaders = null
+        ),
+        addonName = "Torrentio",
+        addonLogo = null,
+        clientResolve = service?.let {
+            StreamClientResolve(
+                type = "debrid",
+                infoHash = null,
+                fileIdx = null,
+                magnetUri = null,
+                sources = null,
+                torrentName = null,
+                filename = null,
+                mediaType = null,
+                mediaId = null,
+                mediaOnlyId = null,
+                title = null,
+                season = null,
+                episode = null,
+                service = it,
+                serviceIndex = null,
+                serviceExtension = null,
+                isCached = true
+            )
+        }
+    )
+}

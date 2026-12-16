@@ -530,6 +530,9 @@ fun StreamScreen(
                     onVerifyMore = { viewModel.probeMoreStreams() },
                     latinoFeaturesEnabled = latinoFeaturesEnabled,
                     onStreamFocused = { viewModel.onEvent(StreamScreenEvent.OnStreamFocused(it)) },
+                    onStreamLongClick = if (latinoFeaturesEnabled) {
+                        { stream -> viewModel.explainVerdict(stream) }
+                    } else null,
                     onRefresh = { viewModel.onEvent(StreamScreenEvent.OnRefresh) },
                     sharedStream = sharedStream,
                     partySource = partySource,
@@ -616,6 +619,18 @@ fun StreamScreen(
                     showPlayerChoiceDialog = false
                     pendingPlaybackInfo = null
                 }
+            )
+        }
+
+        val explanation = uiState.verdictExplanation
+        val explainedStream = uiState.verdictExplanationStream
+        if (explanation != null && explainedStream != null) {
+            VerdictExplanationDialog(
+                explanation = explanation,
+                isReprobing = uiState.verdictReprobeInProgress,
+                onReprobe = { viewModel.reprobe(explainedStream) },
+                onReportWrong = { userSays -> viewModel.reportWrongVerdict(explainedStream, userSays) },
+                onDismiss = { viewModel.dismissVerdict() }
             )
         }
 
@@ -857,6 +872,7 @@ private fun RightStreamSection(
     onRestoreFocusedStreamHandled: () -> Unit,
     onRetry: () -> Unit,
     onStreamFocused: (Stream) -> Unit = {},
+    onStreamLongClick: ((Stream) -> Unit)? = null,
     onExpandStreams: () -> Unit = {},
     hazeState: HazeState?,
     modifier: Modifier = Modifier
@@ -1263,6 +1279,7 @@ private fun RightStreamSection(
                                 onFocusedStreamKeyChanged = { focusedStreamKeyInList = it },
                                 onFocusChanged = { listHasFocus = it },
                                 onStreamFocused = onStreamFocused,
+                                onStreamLongClick = onStreamLongClick,
                                 onExpandStreams = onExpandStreams
                             )
                         }
@@ -1389,6 +1406,7 @@ private fun StreamsList(
     onFocusedStreamKeyChanged: (String?) -> Unit = {},
     onFocusChanged: (Boolean) -> Unit = {},
     onStreamFocused: (Stream) -> Unit = {},
+    onStreamLongClick: ((Stream) -> Unit)? = null,
     onExpandStreams: () -> Unit = {}
 ) {
     val isRtl = isRtlLayout()
@@ -1581,6 +1599,7 @@ private fun StreamsList(
                     reserveBadgeSpace = hasBadgeRules && stream.badges.isEmpty(),
                     label = partySourceLabel.takeIf { isPartySource },
                     onClick = { onStreamSelected(stream) },
+                    onLongClick = onStreamLongClick?.let { callback -> { callback(stream) } },
                     focusRequester = when {
                         shouldRestoreFocusedStream && index == focusedStreamIndex.coerceIn(0, (streams.lastIndex).coerceAtLeast(0)) -> restoreFocusRequester
                         else -> streamFocusRequesters.getOrPut(streamKeys[index]) { FocusRequester() }
@@ -1620,6 +1639,7 @@ private fun StreamCard(
     showLatinoBadges: Boolean = true,
     reserveBadgeSpace: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     onFocusChanged: ((Boolean) -> Unit)? = null,
     onUpKey: (() -> Unit)? = null,
@@ -1675,6 +1695,7 @@ private fun StreamCard(
 
     Card(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
@@ -1923,5 +1944,205 @@ internal fun PlayerChoiceDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun VerdictExplanationDialog(
+    explanation: VerdictExplanation,
+    isReprobing: Boolean,
+    onReprobe: () -> Unit,
+    onReportWrong: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+    var showFeedbackChoices by remember(explanation) { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    val titleText = when (explanation.level) {
+        VerdictLevel.PROBED -> stringResource(R.string.verdict_title_probed)
+        VerdictLevel.INHERITED_PACK -> stringResource(R.string.verdict_title_inherited)
+        VerdictLevel.BY_NAME -> stringResource(R.string.verdict_title_by_name)
+        VerdictLevel.NONE -> stringResource(R.string.verdict_title_none)
+    }
+
+    val relativeTime = remember(explanation.probedAtMs) {
+        explanation.probedAtMs?.let(::formatRelativeProbeAge)
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(NuvioTheme.radii.xl))
+                .background(NuvioTheme.colors.BackgroundCard)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(520.dp)
+                    .padding(NuvioTheme.spacing.xl),
+                verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
+            ) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = NuvioTheme.colors.TextPrimary
+                )
+
+                val metaLine = listOfNotNull(
+                    explanation.provenance?.name,
+                    relativeTime,
+                    explanation.provider?.takeIf { it.isNotBlank() }?.let {
+                        stringResource(R.string.verdict_provider_prefix, it)
+                    }
+                ).joinToString(" · ")
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.extendedColors.textSecondary
+                    )
+                }
+
+                explanation.nameMarker?.takeIf { it.isNotBlank() }?.let { marker ->
+                    Text(
+                        text = stringResource(R.string.verdict_marker_prefix, marker),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.extendedColors.textSecondary
+                    )
+                }
+
+                if (explanation.trackLines.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        explanation.trackLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NuvioTheme.colors.TextPrimary
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.verdict_no_tracks),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NuvioTheme.extendedColors.textSecondary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+
+                if (showFeedbackChoices) {
+                    Text(
+                        text = stringResource(R.string.verdict_wrong_prompt),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = NuvioTheme.colors.TextPrimary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_wrong_not_latino),
+                            onClick = { onReportWrong("NOT_LATINO") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_wrong_is_latino),
+                            onClick = { onReportWrong("IS_LATINO") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_wrong_is_castellano),
+                            onClick = { onReportWrong("IS_CASTELLANO") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_btn_close),
+                            onClick = { showFeedbackChoices = false },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        VerdictDialogActionButton(
+                            label = if (isReprobing) {
+                                stringResource(R.string.verdict_btn_reprobing)
+                            } else {
+                                stringResource(R.string.verdict_btn_reprobe)
+                            },
+                            onClick = { if (!isReprobing) onReprobe() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                        )
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_btn_wrong),
+                            onClick = { showFeedbackChoices = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        VerdictDialogActionButton(
+                            label = stringResource(R.string.verdict_btn_close),
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(0.8f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerdictDialogActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = onClick,
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        colors = CardDefaults.colors(
+            containerColor = NuvioTheme.colors.BackgroundElevated,
+            focusedContainerColor = NuvioTheme.colors.Secondary
+        ),
+        border = CardDefaults.border(
+            focusedBorder = Border(
+                border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
+                shape = RoundedCornerShape(NuvioTheme.radii.md)
+            )
+        ),
+        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
+        scale = CardDefaults.scale(focusedScale = 1.03f)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (focused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+            modifier = Modifier
+                .padding(horizontal = NuvioTheme.spacing.md, vertical = 12.dp)
+                .fillMaxWidth(),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun formatRelativeProbeAge(probedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val diffMs = (nowMs - probedAtMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = diffMs / 3_600_000L
+    val days = diffMs / 86_400_000L
+    return when {
+        days >= 2L -> "hace $days días"
+        days == 1L -> "hace 1 día"
+        hours >= 2L -> "hace $hours horas"
+        hours == 1L -> "hace 1 hora"
+        minutes >= 2L -> "hace $minutes min"
+        else -> "hace un momento"
     }
 }

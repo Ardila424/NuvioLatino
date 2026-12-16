@@ -567,6 +567,79 @@ class StreamAutoPlaySelectorTest {
             addons = setOf(com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME), plugins = setOf("Other")))
     }
 
+    @Test
+    fun `preferredReleaseGroup selects same group latino first then unverified when bingeGroup misses`() {
+        val otherGroup = stream(
+            addonName = "AddonA",
+            url = "https://example.com/Show.S01E02-OTHER.mkv",
+            name = "Show.S01E02.1080p-OTHER",
+            filename = "Show.S01E02.1080p-OTHER.mkv"
+        )
+        val sameGroupRejected = stream(
+            addonName = "AddonA",
+            url = "https://example.com/Show.S01E02-FLUX-1.mkv",
+            name = "Show.S01E02.1080p-FLUX",
+            filename = "Show.S01E02.1080p-FLUX.mkv"
+        ).copy(badges = listOf(com.nuvio.tv.domain.model.StreamBadge(name = "🚫 Sin Latino (ENG)")))
+        val sameGroupUnverified = stream(
+            addonName = "AddonA",
+            url = "https://example.com/Show.S01E02-FLUX-2.mkv",
+            name = "Show.S01E02.1080p-FLUX",
+            filename = "Show.S01E02.1080p-FLUX.mkv"
+        )
+        val sameGroupLatino = stream(
+            addonName = "AddonA",
+            url = "https://example.com/Show.S01E02-FLUX-3.mkv",
+            name = "Show.S01E02.1080p-FLUX",
+            filename = "Show.S01E02.1080p-FLUX.mkv"
+        ).copy(badges = listOf(com.nuvio.tv.domain.model.StreamBadge(name = "🇲🇽 LATINO (Verificado)")))
+
+        val pickedLatino = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = listOf(otherGroup, sameGroupRejected, sameGroupUnverified, sameGroupLatino),
+            mode = StreamAutoPlayMode.MANUAL,
+            regexPattern = "",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = setOf("AddonA"),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet(),
+            preferredBingeGroup = "missing-binge",
+            preferBingeGroupInSelection = true,
+            bingeGroupOnly = true,
+            preferredReleaseGroup = "FLUX"
+        )
+        assertEquals(sameGroupLatino, pickedLatino)
+
+        val pickedUnverified = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = listOf(otherGroup, sameGroupRejected, sameGroupUnverified),
+            mode = StreamAutoPlayMode.MANUAL,
+            regexPattern = "",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = setOf("AddonA"),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet(),
+            preferredBingeGroup = "missing-binge",
+            preferBingeGroupInSelection = true,
+            bingeGroupOnly = true,
+            preferredReleaseGroup = "FLUX"
+        )
+        assertEquals(sameGroupUnverified, pickedUnverified)
+
+        val skippedRejected = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = listOf(otherGroup, sameGroupRejected),
+            mode = StreamAutoPlayMode.MANUAL,
+            regexPattern = "",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = setOf("AddonA"),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet(),
+            preferredBingeGroup = "missing-binge",
+            preferBingeGroupInSelection = true,
+            bingeGroupOnly = true,
+            preferredReleaseGroup = "FLUX"
+        )
+        assertNull(skippedRejected)
+    }
+
     private fun stream(
         addonName: String,
         url: String? = null,

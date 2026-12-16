@@ -30,6 +30,8 @@ class BingeGroupCacheDataStore @Inject constructor(
     private fun prefKey(contentId: String) = stringPreferencesKey("bg_$contentId")
     private fun filenamePrefKey(contentId: String) = stringPreferencesKey("bg_fn_$contentId")
     private fun infoHashPrefKey(contentId: String) = stringPreferencesKey("bg_ih_$contentId")
+    private fun releaseGroupPrefKey(contentId: String) = stringPreferencesKey("bg_rg_$contentId")
+    private fun servicePrefKey(contentId: String) = stringPreferencesKey("bg_svc_$contentId")
 
     suspend fun save(contentId: String, bingeGroup: String) {
         store().edit { prefs ->
@@ -37,7 +39,14 @@ class BingeGroupCacheDataStore @Inject constructor(
         }
     }
 
-    suspend fun replace(contentId: String, bingeGroup: String?, filename: String? = null, infoHash: String? = null) {
+    suspend fun replace(
+        contentId: String,
+        bingeGroup: String?,
+        filename: String? = null,
+        infoHash: String? = null,
+        releaseGroup: String? = null,
+        service: String? = null
+    ) {
         store().edit { prefs ->
             val value = bingeGroup?.takeIf { it.isNotBlank() }
             if (value == null) {
@@ -57,6 +66,18 @@ class BingeGroupCacheDataStore @Inject constructor(
             } else {
                 prefs[infoHashPrefKey(contentId)] = ih
             }
+            val rg = releaseGroup?.takeIf { it.isNotBlank() }
+            if (rg == null) {
+                prefs.remove(releaseGroupPrefKey(contentId))
+            } else {
+                prefs[releaseGroupPrefKey(contentId)] = rg
+            }
+            val svc = service?.takeIf { it.isNotBlank() }
+            if (svc == null) {
+                prefs.remove(servicePrefKey(contentId))
+            } else {
+                prefs[servicePrefKey(contentId)] = svc
+            }
         }
     }
 
@@ -70,6 +91,14 @@ class BingeGroupCacheDataStore @Inject constructor(
 
     suspend fun getInfoHash(contentId: String): String? {
         return store().data.first()[infoHashPrefKey(contentId)]
+    }
+
+    suspend fun getReleaseGroup(contentId: String): String? {
+        return store().data.first()[releaseGroupPrefKey(contentId)]
+    }
+
+    suspend fun getService(contentId: String): String? {
+        return store().data.first()[servicePrefKey(contentId)]
     }
 
     suspend fun remove(contentId: String) {

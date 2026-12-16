@@ -99,6 +99,42 @@ class AudioProbeCacheDataStore @Inject constructor(
         }
     }
 
+    override suspend fun getPack(infoHash: String): StreamAudioProbeResult.Success? {
+        val cleanHash = infoHash.trim().lowercase().takeIf { it.isNotEmpty() } ?: return null
+        val prefKeyName = packPrefKeyName(cleanHash)
+        val now = System.currentTimeMillis()
+
+        val buffered = synchronized(pendingLock) { pending[prefKeyName] }
+        if (buffered != null) {
+            val entry = parseEntry(buffered) ?: return null
+            return entry.takeIf { it.kind == KIND_VERIFIED && isUsable(it, now) }
+                ?.toResult() as? StreamAudioProbeResult.Success
+        }
+
+        val key = stringPreferencesKey(prefKeyName)
+        val prefs = store().data.first()
+        val raw = prefs[key] ?: return null
+        val entry = parseEntry(raw)
+        if (entry == null || entry.kind != KIND_VERIFIED || !isUsable(entry, now)) {
+            store().edit { mutable -> mutable.remove(key) }
+            return null
+        }
+
+        return entry.toResult() as? StreamAudioProbeResult.Success
+    }
+
+    override suspend fun putPack(infoHash: String, result: StreamAudioProbeResult.Success) {
+        val cleanHash = infoHash.trim().lowercase().takeIf { it.isNotEmpty() } ?: return
+        val now = System.currentTimeMillis()
+        val json = result.toEntry(now).toJson()
+        val prefKeyName = packPrefKeyName(cleanHash)
+
+        synchronized(pendingLock) {
+            pending[prefKeyName] = json
+            scheduleFlushLocked()
+        }
+    }
+
     private fun isUsable(entry: Entry, nowMs: Long): Boolean =
         entry.parserVersion == AudioProbeCachePolicy.PARSER_VERSION &&
             AudioProbeCachePolicy.isFresh(
@@ -164,6 +200,13 @@ class AudioProbeCacheDataStore @Inject constructor(
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return "$PREF_PREFIX$digest"
+    }
+
+    private fun packPrefKeyName(infoHash: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(infoHash.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "$PACK_PREFIX$digest"
     }
 
     private fun StreamAudioProbeResult.toEntry(now: Long): Entry = when (this) {
@@ -238,7 +281,9 @@ class AudioProbeCacheDataStore @Inject constructor(
                 hasCastellano = hasCastellano,
                 detectedLanguages = detectedLanguages,
                 tracks = tracks,
-                provenance = provenance
+                provenance = provenance,
+                probedAtMs = savedAtMs.takeIf { it > 0L },
+                fromCache = true
             )
         }
     }
@@ -246,6 +291,7 @@ class AudioProbeCacheDataStore @Inject constructor(
     internal companion object {
         const val FEATURE = "audio_probe_cache"
         const val PREF_PREFIX = "probe_"
+        const val PACK_PREFIX = "pack_"
         const val KIND_VERIFIED = "verified"
         const val KIND_INCONCLUSIVE = "inconclusive"
         const val LAST_USED_WRITE_THRESHOLD_MS = 60_000L

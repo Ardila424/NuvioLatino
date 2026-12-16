@@ -20,6 +20,8 @@ import com.nuvio.tv.core.player.StreamAutoPlayPolicy
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.latino.LatinoStreamRanker
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
+import com.nuvio.tv.core.latino.ReleaseGroupStatsStore
 import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
 import com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator
@@ -136,6 +138,8 @@ class StreamScreenViewModel @Inject constructor(
     private val serverStreams: ServerStreams,
     private val serverPlayback: ServerPlayback,
     private val streamAudioProbeService: StreamAudioProbeService,
+    private val releaseGroupStats: ReleaseGroupStatsStore,
+    private val verdictFeedbackDataStore: com.nuvio.tv.data.local.VerdictFeedbackDataStore,
     private val tmdbService: TmdbService,
     party: com.nuvio.tv.core.party.PartyRepository,
     profileManager: com.nuvio.tv.core.profile.ProfileManager,
@@ -169,6 +173,10 @@ class StreamScreenViewModel @Inject constructor(
     private var batchProbeJob: Job? = null
     private val batchProbeSemaphore = Semaphore(BATCH_PROBE_CONCURRENCY)
     private var latinAlternativeTitles: List<String> = emptyList()
+    private var releaseGroupStatsSnapshot: Map<String, ReleaseGroupLatinoStats.GroupStat> = emptyMap()
+    private val inheritedPackKeys = ConcurrentHashMap.newKeySet<String>()
+    private var previousEpisodeReleaseGroup: String? = null
+    private var previousEpisodeInfoHash: String? = null
 
     @Volatile
     private var latinoFeaturesEnabled: Boolean = AppLanguage.isSpanish()
@@ -300,8 +308,9 @@ class StreamScreenViewModel @Inject constructor(
                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
                     val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup), latinTitles = latinAlternativeTitles)
                         .firstOrNull()?.streams ?: chunk
+                    val annotatedChunk = annotateSameSourceBadges(badgedChunk)
                     ensureActive()
-                    val badgedByKey = badgedChunk.associateBy { it.badgeMergeKey() }
+                    val badgedByKey = annotatedChunk.associateBy { it.badgeMergeKey() }
                     updateUiStateIfChanged { state ->
                         val updatedAddonStreams = state.addonStreams.map { group ->
                             group.copy(
@@ -347,6 +356,7 @@ class StreamScreenViewModel @Inject constructor(
             val currentAddons = _uiState.value.addonStreams
             if (currentAddons.isEmpty()) return@launch
             val badgedAddons = streamBadgePresentation.apply(currentAddons, latinTitles = latinAlternativeTitles)
+                .map { group -> group.copy(streams = annotateSameSourceBadges(group.streams)) }
             val updatedAllStreams = badgedAddons.flatMap { it.streams }
             updateUiStateIfChanged { state ->
                 val fullFiltered = computeFilteredStreams(
@@ -389,6 +399,9 @@ class StreamScreenViewModel @Inject constructor(
             when (val result = streamAudioProbeService.probeStreamAudio(stream, season, episode, origin = "focus")) {
                 is StreamAudioProbeResult.Success -> {
                     probedStreamKeys.add(key)
+                    if (!result.fromCache) {
+                        recordReleaseGroupStat(stream, result.hasLatino)
+                    }
                     applyProbedStreamResult(stream, result)
                 }
                 StreamAudioProbeResult.Inconclusive -> {
@@ -437,7 +450,12 @@ class StreamScreenViewModel @Inject constructor(
      */
     private fun balancedRemuxCandidates(streams: List<Stream>): List<Stream> {
         val ordering = compareByDescending<Stream> {
-            LatinoStreamRanker.remuxProbePriority(it, latinAlternativeTitles)
+            LatinoStreamRanker.remuxProbeScore(
+                stream = it,
+                latinTitles = latinAlternativeTitles,
+                stats = releaseGroupStatsSnapshot,
+                isInheritedPack = inheritedPackKeys.contains(it.badgeMergeKey())
+            )
         }.thenByDescending { StreamTextSizeParser.effectiveSizeBytes(it) ?: 0L }
         val remux = streams.filter { NativeStreamBadgeDetector.isRemux(it) && it.isSafeToProbe() }
         val uhd = remux.filter { NativeStreamBadgeDetector.is4K(it) }.sortedWith(ordering)
@@ -541,9 +559,16 @@ class StreamScreenViewModel @Inject constructor(
                 val cached = streamAudioProbeService.cachedProbeResult(stream)
                 if (cached is StreamAudioProbeResult.Success) {
                     probedStreamKeys.add(stream.badgeMergeKey())
+                    inheritedPackKeys.remove(stream.badgeMergeKey())
                     updates[stream.badgeMergeKey()] = buildProbeBadges(cached) to cached.hasLatino
                 } else if (cached is StreamAudioProbeResult.Inconclusive && !stream.hasLatinoVerdict()) {
                     updates[stream.badgeMergeKey()] = listOf(noAudioDataBadge()) to false
+                } else if (cached == null && season != null && !stream.hasLatinoVerdict()) {
+                    val inherited = streamAudioProbeService.inheritedPackResult(stream, season)
+                    if (inherited != null && inherited.hasLatino) {
+                        inheritedPackKeys.add(stream.badgeMergeKey())
+                        updates[stream.badgeMergeKey()] = listOf(inheritedLatinoBadge()) to true
+                    }
                 }
             }
         if (updates.isEmpty()) return
@@ -556,7 +581,14 @@ class StreamScreenViewModel @Inject constructor(
             .filter { NativeStreamBadgeDetector.isRemux(it) && it.isSafeToProbe() }
             .sortedWith(
                 compareByDescending<Stream> { NativeStreamBadgeDetector.is4K(it) }
-                    .thenByDescending { LatinoStreamRanker.remuxProbePriority(it, latinAlternativeTitles) }
+                    .thenByDescending {
+                        LatinoStreamRanker.remuxProbeScore(
+                            stream = it,
+                            latinTitles = latinAlternativeTitles,
+                            stats = releaseGroupStatsSnapshot,
+                            isInheritedPack = inheritedPackKeys.contains(it.badgeMergeKey())
+                        )
+                    }
                     .thenByDescending { StreamTextSizeParser.effectiveSizeBytes(it) ?: 0L }
             )
             .distinctBy { AudioProbeCachePolicy.cacheKey(it) }
@@ -609,6 +641,9 @@ class StreamScreenViewModel @Inject constructor(
                                     probedCount.incrementAndGet()
                                     if (result.hasLatino) latinoCount.incrementAndGet()
                                     probedStreamKeys.add(key)
+                                    if (!result.fromCache) {
+                                        recordReleaseGroupStat(stream, result.hasLatino)
+                                    }
                                     applyProbedStreamResult(stream, result)
                                 }
                                 StreamAudioProbeResult.Inconclusive -> {
@@ -641,6 +676,135 @@ class StreamScreenViewModel @Inject constructor(
                 "stoppedBy" to stoppedBy
             )
         }
+    }
+
+    fun explainVerdict(stream: Stream) {
+        if (!latinoFeaturesEnabled) return
+        viewModelScope.launch {
+            val cached = streamAudioProbeService.cachedProbeResult(stream)
+            val inherited = if (cached == null) {
+                streamAudioProbeService.inheritedPackResult(stream, season)
+            } else {
+                null
+            }
+            val explanation = VerdictExplainer.explain(
+                stream = stream,
+                cached = cached,
+                inherited = inherited,
+                latinTitles = latinAlternativeTitles
+            )
+            updateUiStateIfChanged {
+                it.copy(
+                    verdictExplanation = explanation,
+                    verdictExplanationStream = stream,
+                    verdictReprobeInProgress = false
+                )
+            }
+        }
+    }
+
+    fun dismissVerdict() {
+        updateUiStateIfChanged {
+            it.copy(
+                verdictExplanation = null,
+                verdictExplanationStream = null,
+                verdictReprobeInProgress = false
+            )
+        }
+    }
+
+    fun reprobe(stream: Stream) {
+        if (!latinoFeaturesEnabled) return
+        if (_uiState.value.verdictReprobeInProgress) return
+        viewModelScope.launch {
+            updateUiStateIfChanged { it.copy(verdictReprobeInProgress = true) }
+            try {
+                val result = streamAudioProbeService.probeStreamAudio(
+                    stream = stream,
+                    season = season,
+                    episode = episode,
+                    forceRefresh = true,
+                    origin = "explain"
+                )
+                val key = stream.badgeMergeKey()
+                when (result) {
+                    is StreamAudioProbeResult.Success -> {
+                        probedStreamKeys.add(key)
+                        if (!result.fromCache) {
+                            recordReleaseGroupStat(stream, result.hasLatino)
+                        }
+                        applyProbedStreamResult(stream, result)
+                    }
+                    StreamAudioProbeResult.Inconclusive -> {
+                        probedStreamKeys.add(key)
+                        applyInconclusiveProbe(stream)
+                    }
+                    is StreamAudioProbeResult.RateLimited -> Unit
+                }
+                if (_uiState.value.verdictExplanationStream?.badgeMergeKey() == key) {
+                    val refreshedCached = streamAudioProbeService.cachedProbeResult(stream)
+                    val refreshedInherited = if (refreshedCached == null) {
+                        streamAudioProbeService.inheritedPackResult(stream, season)
+                    } else {
+                        null
+                    }
+                    val refreshed = VerdictExplainer.explain(
+                        stream = _uiState.value.allStreams.firstOrNull { it.badgeMergeKey() == key } ?: stream,
+                        cached = refreshedCached,
+                        inherited = refreshedInherited,
+                        latinTitles = latinAlternativeTitles
+                    )
+                    updateUiStateIfChanged {
+                        it.copy(
+                            verdictExplanation = refreshed,
+                            verdictReprobeInProgress = false
+                        )
+                    }
+                } else {
+                    updateUiStateIfChanged { it.copy(verdictReprobeInProgress = false) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Reprobe failed: ${e.message}")
+                updateUiStateIfChanged { it.copy(verdictReprobeInProgress = false) }
+            }
+        }
+    }
+
+    fun reportWrongVerdict(stream: Stream, userSays: String) {
+        val explanation = _uiState.value.verdictExplanation
+        val verdictName = explanation?.level?.name ?: "UNKNOWN"
+        val provenanceName = explanation?.provenance?.name ?: "NONE"
+        viewModelScope.launch {
+            runCatching {
+                verdictFeedbackDataStore.record(
+                    stream = stream,
+                    verdict = verdictName,
+                    userSays = userSays,
+                    provenance = provenanceName
+                )
+            }
+            NuvioEvents.emit(
+                "verdict_feedback",
+                "k" to NuvioEvents.streamKey(stream),
+                "verdict" to verdictName,
+                "userSays" to userSays,
+                "provenance" to provenanceName
+            )
+            dismissVerdict()
+        }
+    }
+
+    private fun recordReleaseGroupStat(stream: Stream, hasLatino: Boolean) {
+        val group = ReleaseGroupLatinoStats.groupOf(stream) ?: return
+        val cacheKey = AudioProbeCachePolicy.cacheKey(stream)
+        releaseGroupStats.record(group, cacheKey, hasLatino)
+        NuvioEvents.emit(
+            "group_stats_update",
+            "group" to group,
+            "hasLatino" to hasLatino
+        )
     }
 
     private fun applyProbedStreamResult(stream: Stream, result: StreamAudioProbeResult.Success) {
@@ -694,6 +858,41 @@ class StreamScreenViewModel @Inject constructor(
         textColor = "#D1D5DB",
         borderColor = "#6B7280"
     )
+
+    private fun inheritedLatinoBadge() = StreamBadge(
+        name = "🇲🇽 LATINO (heredado)",
+        tagColor = "#059669",
+        textColor = "#FFFFFF",
+        borderColor = "#10B981",
+        tagStyle = "latino-inherited"
+    )
+
+    private fun sameSourceBadge() = StreamBadge(
+        name = "↻ MISMA FUENTE",
+        tagColor = "#0F766E",
+        textColor = "#FFFFFF",
+        borderColor = "#14B8A6",
+        tagStyle = "same-source"
+    )
+
+    private fun annotateSameSourceBadges(streams: List<Stream>): List<Stream> {
+        if (season == null || episode == null) return streams
+        if (previousEpisodeReleaseGroup.isNullOrBlank() && previousEpisodeInfoHash.isNullOrBlank()) return streams
+        return streams.map { stream ->
+            if (stream.badges.any { it.name.contains("MISMA FUENTE") }) {
+                stream
+            } else if (StreamListComputer.isSameEpisodeSource(
+                    stream,
+                    previousEpisodeReleaseGroup,
+                    previousEpisodeInfoHash
+                )
+            ) {
+                stream.copy(badges = stream.badges + sameSourceBadge())
+            } else {
+                stream
+            }
+        }
+    }
 
     private fun replaceProbeBadges(
         targetKey: String,
@@ -906,6 +1105,7 @@ class StreamScreenViewModel @Inject constructor(
         batchProbeStarted = false
         if (forceRefresh || _uiState.value.addonStreams.isEmpty()) {
             badgedAddonNames = emptySet()
+            inheritedPackKeys.clear()
         }
 
         val cleanImdbId = (contentId ?: videoId).substringBefore(":")
@@ -924,6 +1124,10 @@ class StreamScreenViewModel @Inject constructor(
         streamLoadScope = newScope
         streamLoadJob = newScope.launch {
             streamLoadCompleted = false
+            if (latinoFeaturesEnabled) {
+                releaseGroupStatsSnapshot = runCatching { releaseGroupStats.snapshot() }
+                    .getOrDefault(emptyMap())
+            }
             val playerSettings = playerSettingsDataStore.playerSettings.first()
             if (manualSelection) {
                 directAutoPlayModeInitializedForSession = true
@@ -940,7 +1144,9 @@ class StreamScreenViewModel @Inject constructor(
                     playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode &&
                     playerSettings.streamAutoPlayReuseBingeGroup
                 ) {
-                    val hasBingeGroup = contentId?.let { bingeGroupCacheDataStore.get(it) } != null
+                    val hasBingeGroup = contentId?.let {
+                        bingeGroupCacheDataStore.get(it) != null || bingeGroupCacheDataStore.getReleaseGroup(it) != null
+                    } ?: false
                     if (hasBingeGroup) {
                         directAutoPlayFlowEnabledForSession = true
                     }
@@ -1110,9 +1316,15 @@ class StreamScreenViewModel @Inject constructor(
             val persistedFilename = if (persistedBingeGroup != null) {
                 contentId?.let { bingeGroupCacheDataStore.getFilename(it) }
             } else null
-            val persistedInfoHash = if (persistedBingeGroup != null) {
-                contentId?.let { bingeGroupCacheDataStore.getInfoHash(it) }
+            val persistedInfoHash = contentId?.let { bingeGroupCacheDataStore.getInfoHash(it) }
+            val persistedReleaseGroup = if (playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode &&
+                playerSettings.streamAutoPlayReuseBingeGroup) {
+                contentId?.let { bingeGroupCacheDataStore.getReleaseGroup(it) }
             } else null
+            if (season != null && episode != null) {
+                previousEpisodeReleaseGroup = contentId?.let { bingeGroupCacheDataStore.getReleaseGroup(it) }
+                previousEpisodeInfoHash = persistedInfoHash
+            }
 
             fun applySuccess(addonStreamGroups: List<AddonStreams>, isAllLoaded: Boolean) {
                 val orderedAddonStreams = StreamAutoPlaySelector.orderAddonStreams(
@@ -1200,7 +1412,8 @@ class StreamScreenViewModel @Inject constructor(
                         selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
                         preferredBingeGroup = persistedBingeGroup,
                         preferBingeGroupInSelection = true,
-                        bingeGroupOnly = true
+                        bingeGroupOnly = true,
+                        preferredReleaseGroup = if (isAllLoaded) persistedReleaseGroup else null
                     )
                 } else null
 
@@ -1223,7 +1436,8 @@ class StreamScreenViewModel @Inject constructor(
                         selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
                         selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
                         preferredBingeGroup = persistedBingeGroup,
-                        preferBingeGroupInSelection = persistedBingeGroup != null
+                        preferBingeGroupInSelection = persistedBingeGroup != null,
+                        preferredReleaseGroup = persistedReleaseGroup
                     )
                 }
                 if (selectedAutoPlayStream != null) {
@@ -1972,7 +2186,9 @@ class StreamScreenViewModel @Inject constructor(
         addonFilter = addonFilter,
         quickFilter = quickFilter,
         sortMode = sortMode,
-        latinAlternativeTitles = latinAlternativeTitles
+        latinAlternativeTitles = latinAlternativeTitles,
+        preferredReleaseGroup = if (season != null && episode != null) previousEpisodeReleaseGroup else null,
+        preferredInfoHash = if (season != null && episode != null) previousEpisodeInfoHash else null
     )
 
     private fun scheduleInvariantsAndChipCounts() {
@@ -2449,8 +2665,13 @@ class StreamScreenViewModel @Inject constructor(
     private suspend fun registerLatinoAudioHintIfAvailable(stream: Stream, playbackUrl: String?) {
         if (!latinoFeaturesEnabled) return
         val targetUrl = playbackUrl?.takeIf { it.isNotBlank() } ?: return
-        val cached = streamAudioProbeService.cachedProbeResult(stream) ?: return
-        val hint = LatinoAudioHints.fromProbeResult(stream, cached) ?: return
+        val cached = streamAudioProbeService.cachedProbeResult(stream)
+        val hint = when {
+            cached != null -> LatinoAudioHints.fromProbeResult(stream, cached, inherited = false)
+            season != null -> streamAudioProbeService.inheritedPackResult(stream, season)
+                ?.let { pack -> LatinoAudioHints.fromProbeResult(stream, pack, inherited = true) }
+            else -> null
+        } ?: return
         LatinoAudioHints.put(targetUrl, hint)
     }
 
@@ -2630,7 +2851,9 @@ class StreamScreenViewModel @Inject constructor(
             audioDelayMs = stream.behaviorHints?.audioDelayMs,
             audioDelayLanguage = stream.behaviorHints?.audioDelayLanguage,
             clearKeys = stream.behaviorHints?.clearKeys,
-            streamType = stream.declaredType
+            streamType = stream.declaredType,
+            releaseGroup = ReleaseGroupLatinoStats.groupOf(stream),
+            debridService = stream.clientResolve?.service
         )
         StreamSidecarSubtitles.set(playbackUrlFor(playbackInfo), stream.subtitles)
 
@@ -2693,16 +2916,31 @@ class StreamScreenViewModel @Inject constructor(
 
     private suspend fun persistBingeGroupForPlayback(playbackInfo: StreamPlaybackInfo) {
         val cid = playbackInfo.contentId?.takeIf { it.isNotBlank() } ?: return
-        bingeGroupCacheDataStore.replace(cid, playbackInfo.bingeGroup, playbackInfo.filename, playbackInfo.infoHash)
+        val releaseGroup = playbackInfo.releaseGroup ?: (playbackInfo.filename ?: playbackInfo.streamName)
+            .let { com.nuvio.tv.core.streams.ReleaseNameValues.releaseGroup(it) }
+            ?.lowercase()
+            ?.replace(" ", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        bingeGroupCacheDataStore.replace(
+            contentId = cid,
+            bingeGroup = playbackInfo.bingeGroup,
+            filename = playbackInfo.filename,
+            infoHash = playbackInfo.infoHash,
+            releaseGroup = releaseGroup,
+            service = playbackInfo.debridService
+        )
     }
 
     fun persistBingeGroupForStream(stream: Stream) {
         val cid = contentId?.takeIf { it.isNotBlank() } ?: return
         val bg = stream.behaviorHints?.bingeGroup
         val fn = stream.behaviorHints?.filename
-        val ih = stream.infoHash
+        val ih = stream.getEffectiveInfoHash()
+        val rg = ReleaseGroupLatinoStats.groupOf(stream)
+        val svc = stream.clientResolve?.service
         viewModelScope.launch {
-            bingeGroupCacheDataStore.replace(cid, bg, fn, ih)
+            bingeGroupCacheDataStore.replace(cid, bg, fn, ih, rg, svc)
         }
     }
 
@@ -3248,7 +3486,9 @@ data class StreamPlaybackInfo(
     val isServerStream: Boolean = false,
     /** The link was taken from the reuse-last-link cache, not picked fresh from add-ons. */
     val fromLinkCache: Boolean = false,
-    val streamType: String? = null
+    val streamType: String? = null,
+    val releaseGroup: String? = null,
+    val debridService: String? = null
 ) {
     /** A media server link or ClearKey keys cannot be handed to an external player. */
     val forcesInternalPlayer: Boolean get() = isServerStream || clearKeys != null

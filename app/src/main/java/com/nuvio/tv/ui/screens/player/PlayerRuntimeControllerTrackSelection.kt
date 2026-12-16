@@ -651,7 +651,9 @@ internal fun PlayerRuntimeController.rememberAddonSubtitleSelection(subtitle: Su
         id = subtitle.id,
         url = subtitle.url,
         language = PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang),
-        addonName = subtitle.addonName
+        addonName = subtitle.addonName,
+        label = subtitle.label,
+        releaseGroup = SubtitleContinuityMatcher.extractReleaseGroup(subtitle)
     )
     val basePreference = currentTrackPreferenceForPersistence()
     isUserExplicitSubtitleSelection = true
@@ -714,6 +716,8 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
         addonSubtitleId = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.id,
         addonSubtitleUrl = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.url,
         addonSubtitleAddonName = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.addonName,
+        addonSubtitleLabel = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.label,
+        addonSubtitleReleaseGroup = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.releaseGroup,
         audioLanguage = audio?.language,
         audioName = audio?.name,
         audioTrackId = audio?.trackId

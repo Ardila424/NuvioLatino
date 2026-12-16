@@ -62,6 +62,20 @@ internal object LatinoStreamRanker {
         else -> 1
     }
 
+    fun remuxProbeScore(
+        stream: Stream,
+        latinTitles: List<String> = emptyList(),
+        stats: Map<String, ReleaseGroupLatinoStats.GroupStat> = emptyMap(),
+        isInheritedPack: Boolean = false
+    ): Double {
+        val base = remuxProbePriority(stream, latinTitles).toDouble()
+        val bonus = ReleaseGroupLatinoStats.groupOf(stream)?.let { group ->
+            ReleaseGroupLatinoStats.groupBonus(stats[group])
+        } ?: 0.0
+        val packBoost = if (isInheritedPack) 2.0 else 0.0
+        return base + bonus + packBoost
+    }
+
     /** A "🚫 Sin Latino (SPA, …)" probe result still declares Spanish audio. */
     fun isVerifiedNoLatinoWithSpanish(stream: Stream): Boolean {
         val badge = stream.badges.firstOrNull { it.name.startsWith("🚫 Sin Latino") } ?: return false

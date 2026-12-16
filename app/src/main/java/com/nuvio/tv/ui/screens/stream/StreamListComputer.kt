@@ -1,10 +1,29 @@
 package com.nuvio.tv.ui.screens.stream
 
 import com.nuvio.tv.core.latino.LatinoStreamRanker
+import com.nuvio.tv.core.latino.ReleaseGroupLatinoStats
 import com.nuvio.tv.core.streams.NativeStreamBadgeDetector
 import com.nuvio.tv.domain.model.Stream
 
 internal object StreamListComputer {
+
+    fun isSameEpisodeSource(
+        stream: Stream,
+        preferredReleaseGroup: String?,
+        preferredInfoHash: String?
+    ): Boolean {
+        val targetHash = preferredInfoHash?.lowercase()?.takeIf { it.isNotBlank() }
+        val streamHash = stream.getEffectiveInfoHash()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (targetHash != null && streamHash == targetHash) return true
+
+        val targetGroup = preferredReleaseGroup
+            ?.lowercase()
+            ?.replace(" ", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return false
+        return ReleaseGroupLatinoStats.groupOf(stream) == targetGroup
+    }
 
     fun isStreamLatino(
         stream: Stream,
@@ -54,7 +73,9 @@ internal object StreamListComputer {
         addonFilter: String?,
         quickFilter: StreamQuickFilter,
         sortMode: StreamSortMode = StreamSortMode.MEJOR_CON_LATINO,
-        latinAlternativeTitles: List<String> = emptyList()
+        latinAlternativeTitles: List<String> = emptyList(),
+        preferredReleaseGroup: String? = null,
+        preferredInfoHash: String? = null
     ): List<Stream> {
         val filtered = filterStreamsByQuickFilter(
             allStreams = allStreams,
@@ -70,11 +91,26 @@ internal object StreamListComputer {
             attrMap[stream] = LatinoStreamRanker.attributes(stream, latinAlternativeTitles)
         }
 
+        val hasSameSourcePreference = !preferredReleaseGroup.isNullOrBlank() || !preferredInfoHash.isNullOrBlank()
         val comparator: Comparator<Stream> = when (sortMode) {
-            StreamSortMode.MEJOR_CON_LATINO -> compareByDescending<Stream> {
-                attrMap[it]?.latinoScore ?: 0
-            }.thenByDescending { attrMap[it]?.qualityScore ?: 0 }
-                .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+            StreamSortMode.MEJOR_CON_LATINO -> if (hasSameSourcePreference) {
+                compareByDescending<Stream> {
+                    (attrMap[it]?.latinoScore ?: 0) / 1_000
+                }.thenByDescending {
+                    attrMap[it]?.qualityScore ?: 0
+                }.thenByDescending {
+                    if (isSameEpisodeSource(it, preferredReleaseGroup, preferredInfoHash)) 1 else 0
+                }.thenByDescending {
+                    attrMap[it]?.latinoScore ?: 0
+                }.thenByDescending {
+                    attrMap[it]?.sizeBytes ?: 0L
+                }
+            } else {
+                compareByDescending<Stream> {
+                    attrMap[it]?.latinoScore ?: 0
+                }.thenByDescending { attrMap[it]?.qualityScore ?: 0 }
+                    .thenByDescending { attrMap[it]?.sizeBytes ?: 0L }
+            }
 
             StreamSortMode.CALIDAD -> compareByDescending<Stream> {
                 attrMap[it]?.qualityScore ?: 0
