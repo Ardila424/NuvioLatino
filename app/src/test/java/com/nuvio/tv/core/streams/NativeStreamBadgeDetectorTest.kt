@@ -360,6 +360,21 @@ class NativeStreamBadgeDetectorTest {
         assertFalse("DV" in names)
     }
 
+    @Test
+    fun `detects uncached debrid markers and allows cached TB lightning`() {
+        val uncachedComet = createStream(
+            filename = "Movie.2026.2160p.REMUX.mkv",
+            description = "🌐 Latino"
+        ).copy(name = "[TB⬇] Comet", url = "https://comet.example/playback/123", clientResolve = null)
+        val cachedComet = createStream(
+            filename = "Movie.2026.2160p.REMUX.mkv",
+            description = "🌐 Latino"
+        ).copy(name = "[TB ⚡] Latinobrid", url = "https://comet.example/playback/456", clientResolve = null)
+
+        assertTrue(NativeStreamBadgeDetector.hasUncachedDebridMarker(uncachedComet))
+        assertFalse(NativeStreamBadgeDetector.hasUncachedDebridMarker(cachedComet))
+    }
+
     private fun createStream(
         filename: String,
         videoSize: Long? = null,

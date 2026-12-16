@@ -94,10 +94,12 @@ import javax.inject.Inject
 private const val TAG = "StreamScreenViewModel"
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
 private const val STREAM_FILTER_PAGE_SIZE = 100
-private const val BATCH_PROBE_COUNT = 8
+private const val BATCH_PROBE_COUNT = 12
+private const val REAL_DEBRID_BATCH_PROBE_COUNT = 6
 
 /** Real network verifications allowed per "Verificar más" click. */
-private const val VERIFY_MORE_BUDGET = 6
+private const val VERIFY_MORE_BUDGET = 8
+private const val REAL_DEBRID_VERIFY_MORE_BUDGET = 4
 private const val NO_AUDIO_DATA_BADGE = "❔ Sin datos de audio"
 private const val BATCH_PROBE_CONCURRENCY = 2
 private const val FOCUS_PROBE_DELAY_MS = 1_200L
@@ -279,9 +281,9 @@ class StreamScreenViewModel @Inject constructor(
         if (streamBadgePresentationJob?.isActive == true) return
 
         streamBadgePresentationJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            // Nothing can match without active filters, so skip rebuilding the
-            // stream lists for every chunk.
-            if (!streamBadgePresentation.hasActiveFilters()) {
+            // Skip rebuilding stream lists only when neither custom rules nor
+            // native Latino badges/probes are active.
+            if (!streamBadgePresentation.hasActiveFilters() && !latinoFeaturesEnabled) {
                 badgedAddonNames = badgedAddonNames + newGroups.map { it.addonName }.toSet()
                 return@launch
             }
@@ -329,6 +331,7 @@ class StreamScreenViewModel @Inject constructor(
                 val currentAddons = _uiState.value.addonStreams
                 pending = currentAddons.filter { it.addonName !in badgedAddonNames }
             }
+            applyCachedVerdicts()
             maybeStartBatchProbe()
         }
     }
@@ -358,6 +361,7 @@ class StreamScreenViewModel @Inject constructor(
                         else fullFiltered.subList(0, pageEnd)
                 )
             }
+            applyCachedVerdicts()
             maybeStartBatchProbe()
         }
     }
@@ -404,18 +408,27 @@ class StreamScreenViewModel @Inject constructor(
         val allStreams = _uiState.value.allStreams
         if (allStreams.isEmpty()) return
         batchProbeStarted = true
-        val candidates = balancedRemuxCandidates(allStreams).take(BATCH_PROBE_COUNT)
+        val ordered = balancedRemuxCandidates(allStreams)
+        val candidates = ordered.take(batchLimitFor(ordered, BATCH_PROBE_COUNT, REAL_DEBRID_BATCH_PROBE_COUNT))
         batchProbeJob = viewModelScope.launch { runBatchProbe(candidates) }
+    }
+
+    private fun batchLimitFor(candidates: List<Stream>, defaultLimit: Int, realDebridLimit: Int): Int {
+        val usesRealDebrid = candidates.isNotEmpty() && candidates.all {
+            DebridProviders.REAL_DEBRID_ID.equals(it.clientResolve?.service, ignoreCase = true)
+        }
+        return if (usesRealDebrid) realDebridLimit else defaultLimit
     }
 
     /**
      * REMUX candidates ordered so 4K and 1080p both get a share. Sorting by size
      * alone let the huge 4K files fill every slot and 1080p REMUX never got probed.
-     * Explicit Latino markers still come first within each resolution group.
+     * Spanish/Multi markers come first within each resolution group (no network).
      */
     private fun balancedRemuxCandidates(streams: List<Stream>): List<Stream> {
-        val ordering = compareByDescending<Stream> { NativeStreamBadgeDetector.hasExplicitLatinoMarker(it) }
-            .thenByDescending { StreamTextSizeParser.effectiveSizeBytes(it) ?: 0L }
+        val ordering = compareByDescending<Stream> {
+            LatinoStreamRanker.remuxProbePriority(it, latinAlternativeTitles)
+        }.thenByDescending { StreamTextSizeParser.effectiveSizeBytes(it) ?: 0L }
         val remux = streams.filter { NativeStreamBadgeDetector.isRemux(it) && it.isSafeToProbe() }
         val uhd = remux.filter { NativeStreamBadgeDetector.is4K(it) }.sortedWith(ordering)
         val other = remux.filterNot { NativeStreamBadgeDetector.is4K(it) }.sortedWith(ordering)
@@ -430,15 +443,24 @@ class StreamScreenViewModel @Inject constructor(
 
     /** Probe state for a stream: already has a file or name verdict badge. */
     private fun Stream.hasLatinoVerdict(): Boolean =
-        badges.any { it.name.contains("LATINO (Verificado)") || it.name.startsWith("🚫 Sin Latino") }
+        LatinoStreamRanker.hasVerifiedLatinoBadge(this) || LatinoStreamRanker.isVerifiedNoLatino(this)
+
+    private fun Stream.hasFileProbeVerdict(): Boolean =
+        badges.any {
+            (it.name.contains("LATINO (Verificado)") && it.tagStyle != "latino-name") ||
+                it.name.startsWith("🚫 Sin Latino") ||
+                it.name == NO_AUDIO_DATA_BADGE
+        }
 
     /**
      * Debrid providers may add an uncached torrent to the account while
      * resolving it. TorBox is safe (addOnlyIfCached), but Real-Debrid and
-     * Premiumize can start caching a multi-GB REMUX. Only probe cached debrid
-     * streams or streams that need no debrid resolution at all.
+     * Premiumize can start caching a multi-GB REMUX, and addon proxy URLs
+     * marked `[TB⬇]` can trigger uncached additions on the addon backend.
+     * Only probe cached streams or non-debrid direct URLs.
      */
     private fun Stream.isSafeToProbe(): Boolean {
+        if (NativeStreamBadgeDetector.hasUncachedDebridMarker(this)) return false
         val resolve = clientResolve ?: return true
         if (!resolve.type.equals("debrid", ignoreCase = true)) return true
         return resolve.isCached == true || debridCacheStatus?.state == StreamDebridCacheState.CACHED
@@ -450,6 +472,7 @@ class StreamScreenViewModel @Inject constructor(
      * account. Real-Debrid and Premiumize stay blocked until the cache is confirmed.
      */
     private fun Stream.isUnknownCacheTorbox(): Boolean {
+        if (NativeStreamBadgeDetector.hasUncachedDebridMarker(this)) return false
         val resolve = clientResolve ?: return false
         if (!resolve.type.equals("debrid", ignoreCase = true)) return false
         if (!DebridProviders.TORBOX_ID.equals(resolve.service, ignoreCase = true)) return false
@@ -486,37 +509,40 @@ class StreamScreenViewModel @Inject constructor(
             // 2) Stop early if the best tier already has a verified Latino stream.
             if (hasBestTierLatinoVerified(_uiState.value.allStreams)) return@launch
             // 3) Budgeted real checks. Each stream is forced at most once per session.
-            val candidates = rankLatinoRemux(_uiState.value.allStreams)
+            val ranked = rankLatinoRemux(_uiState.value.allStreams)
                 .filter { !it.hasLatinoVerdict() && !forcedThisSession.contains(AudioProbeCachePolicy.cacheKey(it)) }
-                .take(VERIFY_MORE_BUDGET)
+            val candidates = ranked.take(batchLimitFor(ranked, VERIFY_MORE_BUDGET, REAL_DEBRID_VERIFY_MORE_BUDGET))
             if (candidates.isEmpty()) return@launch
             candidates.forEach { forcedThisSession.add(AudioProbeCachePolicy.cacheKey(it)) }
             runBatchProbe(candidates, forceRefresh = true, stopOnBestTier = true)
         }
     }
 
-    /** Applies stored Latino verdicts to REMUX rows without touching the network. */
+    /** Applies stored Latino verdicts to REMUX rows in one batch without touching the network. */
     private suspend fun applyCachedVerdicts() {
+        val updates = HashMap<String, Pair<List<StreamBadge>, Boolean>>()
         _uiState.value.allStreams
-            .filter { NativeStreamBadgeDetector.isRemux(it) && !it.hasLatinoVerdict() }
+            .filter { NativeStreamBadgeDetector.isRemux(it) && !it.hasFileProbeVerdict() }
             .forEach { stream ->
                 val cached = streamAudioProbeService.cachedProbeResult(stream)
                 if (cached is StreamAudioProbeResult.Success) {
                     probedStreamKeys.add(stream.badgeMergeKey())
-                    applyProbedStreamResult(stream, cached)
-                } else if (cached is StreamAudioProbeResult.Inconclusive) {
-                    applyInconclusiveProbe(stream)
+                    updates[stream.badgeMergeKey()] = buildProbeBadges(cached) to cached.hasLatino
+                } else if (cached is StreamAudioProbeResult.Inconclusive && !stream.hasLatinoVerdict()) {
+                    updates[stream.badgeMergeKey()] = listOf(noAudioDataBadge()) to false
                 }
             }
+        if (updates.isEmpty()) return
+        replaceProbeBadgesBatch(updates)
     }
 
-    /** Ranking for Latino REMUX: 4K first, then explicit Latino markers, then size. */
+    /** Ranking for Latino REMUX: 4K first, then Spanish/Multi markers, then size. */
     private fun rankLatinoRemux(streams: List<Stream>): List<Stream> =
         streams
             .filter { NativeStreamBadgeDetector.isRemux(it) && it.isSafeToProbe() }
             .sortedWith(
                 compareByDescending<Stream> { NativeStreamBadgeDetector.is4K(it) }
-                    .thenByDescending { NativeStreamBadgeDetector.hasExplicitLatinoMarker(it) }
+                    .thenByDescending { LatinoStreamRanker.remuxProbePriority(it, latinAlternativeTitles) }
                     .thenByDescending { StreamTextSizeParser.effectiveSizeBytes(it) ?: 0L }
             )
             .distinctBy { AudioProbeCachePolicy.cacheKey(it) }
@@ -527,7 +553,7 @@ class StreamScreenViewModel @Inject constructor(
         val has4k = remux.any { NativeStreamBadgeDetector.is4K(it) }
         return remux.any { stream ->
             NativeStreamBadgeDetector.is4K(stream) == has4k &&
-                stream.badges.any { it.name.contains("LATINO (Verificado)") }
+                LatinoStreamRanker.hasVerifiedLatinoBadge(stream)
         }
     }
 
@@ -577,7 +603,11 @@ class StreamScreenViewModel @Inject constructor(
     }
 
     private fun applyProbedStreamResult(stream: Stream, result: StreamAudioProbeResult.Success) {
-        val targetKey = stream.badgeMergeKey()
+        val newBadges = buildProbeBadges(result)
+        replaceProbeBadges(stream.badgeMergeKey(), newBadges, dropMulti = result.hasLatino)
+    }
+
+    private fun buildProbeBadges(result: StreamAudioProbeResult.Success): List<StreamBadge> {
         val newBadges = mutableListOf<StreamBadge>()
         if (result.hasLatino) {
             newBadges += StreamBadge(
@@ -608,8 +638,7 @@ class StreamScreenViewModel @Inject constructor(
         // A file with no Spanish track and no language tags still got probed:
         // show the neutral badge instead of leaving the row silent.
         if (newBadges.isEmpty()) newBadges += noAudioDataBadge()
-
-        replaceProbeBadges(targetKey, newBadges, dropMulti = result.hasLatino)
+        return newBadges
     }
 
     /** The probe ran but read no audio languages (timeout, no URL, untagged tracks). */
@@ -631,11 +660,23 @@ class StreamScreenViewModel @Inject constructor(
         dropMulti: Boolean,
         keepLatino: Boolean = false
     ) {
+        replaceProbeBadgesBatch(
+            updates = mapOf(targetKey to (newBadges to dropMulti)),
+            keepLatino = keepLatino
+        )
+    }
+
+    private fun replaceProbeBadgesBatch(
+        updates: Map<String, Pair<List<StreamBadge>, Boolean>>,
+        keepLatino: Boolean = false
+    ) {
         updateUiStateIfChanged { state ->
             val updatedAddonStreams = state.addonStreams.map { group ->
                 group.copy(
                     streams = group.streams.map { s ->
-                        if (s.badgeMergeKey() == targetKey) {
+                        val update = updates[s.badgeMergeKey()]
+                        if (update != null) {
+                            val (newBadges, dropMulti) = update
                             val filteredBadges = s.badges.filterNot {
                                 it.name == NO_AUDIO_DATA_BADGE ||
                                     (!keepLatino && (
@@ -1826,13 +1867,13 @@ class StreamScreenViewModel @Inject constructor(
     }
 
     private fun isStreamLatino(stream: Stream): Boolean {
-        if (stream.badges.any { it.name.startsWith("🚫 Sin Latino") }) return false
-        if (stream.badges.any { it.name.contains("LATINO (Verificado)") }) return true
+        if (LatinoStreamRanker.isVerifiedNoLatino(stream)) return false
+        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
         return NativeStreamBadgeDetector.isLatino(stream, latinAlternativeTitles)
     }
 
     private fun isStreamSpanishOrLatino(stream: Stream): Boolean {
-        if (stream.badges.any { it.name.contains("LATINO (Verificado)") }) return true
+        if (LatinoStreamRanker.hasVerifiedLatinoBadge(stream)) return true
         return isStreamLatino(stream) || NativeStreamBadgeDetector.isCastellano(stream)
     }
 
@@ -1850,7 +1891,7 @@ class StreamScreenViewModel @Inject constructor(
         return when (quickFilter) {
             StreamQuickFilter.ALL -> byAddon
             StreamQuickFilter.LATINO_VERIFIED -> byAddon.filter {
-                LatinoStreamRanker.isVerifiedLatino(it)
+                LatinoStreamRanker.hasVerifiedLatinoBadge(it)
             }
             StreamQuickFilter.REMUX -> byAddon.filter { NativeStreamBadgeDetector.isRemux(it) }
             StreamQuickFilter.SPANISH -> byAddon.filter { isStreamSpanishOrLatino(it) }
@@ -2145,7 +2186,8 @@ class StreamScreenViewModel @Inject constructor(
                 onDebridFailure(DebridResolveFailure(context.getString(R.string.debrid_stale_stream), refreshStreams = true))
                 null
             }
-            DirectDebridResolveResult.Error -> {
+            DirectDebridResolveResult.Error,
+            is DirectDebridResolveResult.RateLimited -> {
                 onDebridFailure(DebridResolveFailure(context.getString(R.string.debrid_resolution_failed), refreshStreams = false))
                 null
             }

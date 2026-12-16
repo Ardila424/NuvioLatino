@@ -1,7 +1,14 @@
 package com.nuvio.tv.core.streams
 
+import com.nuvio.tv.core.debrid.DirectDebridResolveResult
+import com.nuvio.tv.core.debrid.DirectDebridResolver
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamClientResolve
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -337,6 +344,96 @@ class StreamAudioProbeServiceTest {
             assertTrue(success.hasCastellano)
             assertEquals(ProbeProvenance.MP4_MOOV, success.provenance)
             assertEquals("ac-3", success.tracks.single().codec)
+        }
+    }
+
+    @Test
+    fun `rate limit on one host does not block another host`() = runBlocking {
+        MockWebServer().use { limitedServer ->
+            MockWebServer().use { healthyServer ->
+                limitedServer.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60"))
+                healthyServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(206)
+                        .setBody(Buffer().write(ebmlHeader + buildMkvTracksElement()))
+                )
+
+                // Cooldown is keyed by host name (not port), so the two loopback servers
+                // must be reached through different host names.
+                val limitedUrl = { path: String ->
+                    limitedServer.url(path).newBuilder().host("127.0.0.1").build().toString()
+                }
+                val healthyUrl = healthyServer.url("/ok.mkv").newBuilder().host("localhost").build().toString()
+
+                val service = newService()
+                val first = service.probeStreamAudio(httpStream(limitedUrl("/a.mkv")))
+                assertTrue(first is StreamAudioProbeResult.RateLimited)
+
+                // Same server is cooled down, different host succeeds
+                val retrySame = service.probeStreamAudio(httpStream(limitedUrl("/b.mkv")))
+                assertTrue(retrySame is StreamAudioProbeResult.RateLimited)
+                assertEquals(1, limitedServer.requestCount)
+
+                val otherHost = service.probeStreamAudio(httpStream(healthyUrl))
+                assertTrue(otherHost is StreamAudioProbeResult.Success)
+                assertEquals(1, healthyServer.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `debrid api RateLimited puts provider in cooldown without further resolver calls`() = runBlocking {
+        val resolver = mockk<DirectDebridResolver>(relaxed = true)
+        coEvery { resolver.shouldResolveToPlayableStream(any()) } returns true
+        coEvery { resolver.cachedPlayableStream(any(), any(), any()) } returns null
+        coEvery { resolver.activeProviderIdFor(any()) } returns "torbox"
+        coEvery { resolver.resolve(any(), any(), any()) } returns DirectDebridResolveResult.RateLimited(
+            providerId = "torbox",
+            httpCode = 429,
+            retryAfterMs = 30_000L
+        )
+
+        val service = StreamAudioProbeService(
+            directDebridResolver = resolver,
+            okHttpClient = OkHttpClient(),
+            audioProbeCache = FakeAudioProbeCache()
+        )
+        fun torboxStream(hash: String) = httpStream("").copy(
+            url = null,
+            clientResolve = StreamClientResolve(
+                type = "debrid", infoHash = hash, fileIdx = 0, magnetUri = null, sources = null,
+                torrentName = null, filename = null, mediaType = "movie", mediaId = "tt1",
+                mediaOnlyId = "tt1", title = null, season = null, episode = null,
+                service = "torbox", serviceIndex = 0, serviceExtension = "TB", isCached = true
+            )
+        )
+
+        val first = service.probeStreamAudio(torboxStream("hash1"))
+        val second = service.probeStreamAudio(torboxStream("hash2"))
+        assertTrue(first is StreamAudioProbeResult.RateLimited)
+        assertTrue(second is StreamAudioProbeResult.RateLimited)
+        coVerify(exactly = 1) { resolver.resolve(any(), any(), any()) }
+    }
+
+    @Test
+    fun `concurrent probes for same stream coalesce to a single network call`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setBody(Buffer().write(ebmlHeader + buildMkvTracksElement()))
+                    .setHeadersDelay(150, java.util.concurrent.TimeUnit.MILLISECONDS)
+            )
+
+            val service = newService()
+            val stream = httpStream(server.url("/same.mkv").toString())
+            val results = listOf(
+                async { service.probeStreamAudio(stream) },
+                async { service.probeStreamAudio(stream) }
+            ).awaitAll()
+
+            assertTrue(results.all { it is StreamAudioProbeResult.Success })
+            assertEquals(1, server.requestCount)
         }
     }
 

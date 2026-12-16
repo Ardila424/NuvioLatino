@@ -123,6 +123,29 @@ class TorboxDirectDebridResolverTest {
         assertTrue(hasCheckCached)
     }
 
+    @Test
+    fun `resolve returns RateLimited with Retry-After on HTTP 429`() = runTest {
+        val api = FakeTorboxApi(
+            createResponse = Response.error(
+                """{"success":false}""".toResponseBody("application/json".toMediaType()),
+                okhttp3.Response.Builder()
+                    .code(429)
+                    .message("Too Many Requests")
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(okhttp3.Request.Builder().url("http://localhost/").build())
+                    .headers(okhttp3.Headers.headersOf("Retry-After", "45"))
+                    .build()
+            )
+        )
+        val result = resolver(api).resolve(stream(fileIdx = 1), season = null, episode = null)
+
+        assertTrue(result is DirectDebridResolveResult.RateLimited)
+        val limited = result as DirectDebridResolveResult.RateLimited
+        assertEquals(DebridProviders.TORBOX_ID, limited.providerId)
+        assertEquals(429, limited.httpCode)
+        assertEquals(45_000L, limited.retryAfterMs)
+    }
+
     private val pmrFilename = "Sentenced to Be a Hero - S01E02 (BD 1080p x265 Opus) [Dual Audio] [PMR].mkv"
     private val pmrFiles = listOf(
         TorboxTorrentFileDto(

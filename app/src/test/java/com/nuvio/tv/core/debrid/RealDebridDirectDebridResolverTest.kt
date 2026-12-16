@@ -101,6 +101,30 @@ class RealDebridDirectDebridResolverTest {
         assertEquals(0, api.unrestrictCalls)
     }
 
+    @Test
+    fun `resolve returns RateLimited on HTTP 429 from addMagnet`() = runTest {
+        val api = FakeRealDebridApi(
+            addResponse = Response.error(
+                "".toResponseBody(),
+                okhttp3.Response.Builder()
+                    .code(429)
+                    .message("Too Many Requests")
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(okhttp3.Request.Builder().url("http://localhost/").build())
+                    .headers(okhttp3.Headers.headersOf("Retry-After", "20"))
+                    .build()
+            ),
+            infoResponses = mutableListOf()
+        )
+        val result = resolver(api).resolve(stream(fileIdx = 7), season = null, episode = null)
+
+        assertTrue(result is DirectDebridResolveResult.RateLimited)
+        val limited = result as DirectDebridResolveResult.RateLimited
+        assertEquals(DebridProviders.REAL_DEBRID_ID, limited.providerId)
+        assertEquals(429, limited.httpCode)
+        assertEquals(20_000L, limited.retryAfterMs)
+    }
+
     private fun resolver(api: RealDebridApi): RealDebridDirectDebridResolver {
         val dataStore = mockk<DebridSettingsDataStore>()
         every { dataStore.settings } returns flowOf(

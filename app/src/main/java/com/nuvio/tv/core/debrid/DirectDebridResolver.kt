@@ -118,8 +118,17 @@ class DirectDebridResolver @Inject constructor(
             DirectDebridResolveResult.MissingApiKey -> DirectDebridPlayableResult.MissingApiKey
             DirectDebridResolveResult.NotCached -> DirectDebridPlayableResult.NotCached
             DirectDebridResolveResult.Stale -> DirectDebridPlayableResult.Stale
-            DirectDebridResolveResult.Error -> DirectDebridPlayableResult.Error
+            DirectDebridResolveResult.Error,
+            is DirectDebridResolveResult.RateLimited -> DirectDebridPlayableResult.Error
         }
+    }
+
+    suspend fun activeProviderIdFor(stream: Stream): String? {
+        DebridProviders.byId(stream.clientResolve?.service)?.id?.let { return it }
+        if (stream.needsLocalDebridResolve()) {
+            return localTorrentResolveCredential(dataStore.settings.first())?.provider?.id
+        }
+        return null
     }
 
     suspend fun shouldResolveToPlayableStream(stream: Stream): Boolean {

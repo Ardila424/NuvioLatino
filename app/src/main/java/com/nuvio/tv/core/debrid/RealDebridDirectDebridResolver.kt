@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.debrid
 
+import com.nuvio.tv.core.streams.ProbeHttpPolicy
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.remote.api.RealDebridApi
 import com.nuvio.tv.data.remote.dto.RealDebridTorrentInfoDto
@@ -36,7 +37,9 @@ class RealDebridDirectDebridResolver @Inject constructor(
             var resolved = false
             try {
                 val infoBefore = api.getTorrentInfo(authorization, torrentId)
-                if (!infoBefore.isSuccessful) return DirectDebridResolveResult.Stale
+                if (!infoBefore.isSuccessful) {
+                    return infoBefore.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
+                }
                 val file = fileSelector.selectFile(
                     files = infoBefore.body()?.files.orEmpty(),
                     resolve = resolve,
@@ -50,15 +53,19 @@ class RealDebridDirectDebridResolver @Inject constructor(
                     files = fileId.toString()
                 )
                 if (!select.isSuccessful && select.code() != 202) {
-                    return DirectDebridResolveResult.Stale
+                    return select.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
                 }
 
                 val infoAfter = api.getTorrentInfo(authorization, torrentId)
-                if (!infoAfter.isSuccessful) return DirectDebridResolveResult.Stale
+                if (!infoAfter.isSuccessful) {
+                    return infoAfter.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
+                }
                 val link = infoAfter.body()?.firstDownloadLink()
                     ?: return DirectDebridResolveResult.Stale
                 val unrestrict = api.unrestrictLink(authorization, link)
-                if (!unrestrict.isSuccessful) return DirectDebridResolveResult.Stale
+                if (!unrestrict.isSuccessful) {
+                    return unrestrict.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
+                }
                 val url = unrestrict.body()?.download?.takeIf { it.isNotBlank() }
                     ?: return DirectDebridResolveResult.Stale
                 resolved = true
@@ -80,10 +87,19 @@ class RealDebridDirectDebridResolver @Inject constructor(
     }
 
     private fun retrofit2.Response<com.nuvio.tv.data.remote.dto.RealDebridAddTorrentDto>.toFailureForAdd(): DirectDebridResolveResult {
-        return when (code()) {
-            401, 403 -> DirectDebridResolveResult.Error
-            else -> DirectDebridResolveResult.Stale
-        }
+        toRateLimitedOrNull()?.let { return it }
+        return DirectDebridResolveResult.Stale
+    }
+
+    private fun <T> retrofit2.Response<T>.toRateLimitedOrNull(): DirectDebridResolveResult.RateLimited? {
+        val outcome = ProbeHttpPolicy.classify(code())
+        if (!ProbeHttpPolicy.stopsBatch(outcome)) return null
+        val cooldownMs = ProbeHttpPolicy.cooldownMs(outcome, headers()["Retry-After"])
+        return DirectDebridResolveResult.RateLimited(
+            providerId = DebridProviders.REAL_DEBRID_ID,
+            httpCode = code(),
+            retryAfterMs = cooldownMs
+        )
     }
 
     private fun RealDebridTorrentInfoDto.firstDownloadLink(): String? {

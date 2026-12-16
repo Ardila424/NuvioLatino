@@ -34,10 +34,33 @@ internal object LatinoStreamRanker {
     )
 
     fun isVerifiedLatino(stream: Stream): Boolean =
-        stream.badges.any { it.name.contains("LATINO (Verificado)") }
+        !isVerifiedNoLatino(stream) &&
+            stream.badges.any { it.name.contains("LATINO (Verificado)") }
 
     fun isVerifiedNoLatino(stream: Stream): Boolean =
-        stream.badges.any { it.name.startsWith("🚫 Sin Latino") }
+        stream.badges.any {
+            it.name.startsWith("🚫 Sin Latino") || it.name.contains("Sin Latino", ignoreCase = true)
+        }
+
+    /**
+     * Single predicate shared by StreamCard, QuickFilterChips, the LATINO_VERIFIED
+     * filter, the source menu count, and the hint: true iff the stream displays
+     * `LATINO ✓` (file-verified or explicit Latino marker, unless probed as Sin Latino).
+     */
+    fun hasVerifiedLatinoBadge(stream: Stream): Boolean {
+        if (isVerifiedNoLatino(stream)) return false
+        return stream.badges.any { it.name.contains("LATINO (Verificado)") } ||
+            NativeStreamBadgeDetector.hasExplicitLatinoMarker(stream)
+    }
+
+    /** Non-network priority for probing REMUX candidates (higher = probe sooner). */
+    fun remuxProbePriority(stream: Stream, latinTitles: List<String> = emptyList()): Int = when {
+        NativeStreamBadgeDetector.hasExplicitLatinoMarker(stream) ||
+            NativeStreamBadgeDetector.isLatino(stream, latinTitles) -> 4
+        NativeStreamBadgeDetector.isCastellano(stream) -> 3
+        NativeStreamBadgeDetector.isMulti(stream) -> 2
+        else -> 1
+    }
 
     /** A "🚫 Sin Latino (SPA, …)" probe result still declares Spanish audio. */
     fun isVerifiedNoLatinoWithSpanish(stream: Stream): Boolean {

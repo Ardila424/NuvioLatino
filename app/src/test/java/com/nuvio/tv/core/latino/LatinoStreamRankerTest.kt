@@ -97,6 +97,33 @@ class LatinoStreamRankerTest {
         assertTrue(hdr.latinoScore > sdr.latinoScore)
     }
 
+    @Test
+    fun `shared verified latino predicate matches explicit name markers even when stream badges are empty`() {
+        val explicitNameOnly = stream(
+            name = "[TB ⚡] Latinobrid",
+            description = "📦 REMUX · 🌐 Latino/Inglés/Francés"
+        )
+        assertTrue(LatinoStreamRanker.hasVerifiedLatinoBadge(explicitNameOnly))
+
+        val probedSinLatino = explicitNameOnly.copy(badges = listOf(sinLatino("SPA, ENG")))
+        assertFalse(LatinoStreamRanker.hasVerifiedLatinoBadge(probedSinLatino))
+
+        val probedLatino = stream(name = "Movie 2160p", badges = listOf(verifiedLatino()))
+        assertTrue(LatinoStreamRanker.hasVerifiedLatinoBadge(probedLatino))
+    }
+
+    @Test
+    fun `remuxProbePriority orders latino above castellano above multi above plain`() {
+        val latino = stream(name = "Movie 2160p REMUX", description = "🌐 Latino/Inglés")
+        val castellano = stream(name = "Movie 2160p REMUX Castellano")
+        val multi = stream(name = "Movie 2160p REMUX MULTi")
+        val plain = stream(name = "Movie 2160p REMUX English")
+
+        assertTrue(LatinoStreamRanker.remuxProbePriority(latino) > LatinoStreamRanker.remuxProbePriority(castellano))
+        assertTrue(LatinoStreamRanker.remuxProbePriority(castellano) > LatinoStreamRanker.remuxProbePriority(multi))
+        assertTrue(LatinoStreamRanker.remuxProbePriority(multi) > LatinoStreamRanker.remuxProbePriority(plain))
+    }
+
     private fun stream(
         name: String = "Movie 1080p",
         quality: String? = null,

@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.components
 
+import com.nuvio.tv.core.latino.LatinoStreamRanker
 import com.nuvio.tv.core.streams.NativeStreamBadgeDetector
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamBadge
@@ -36,7 +37,7 @@ fun Stream.displayBadges(showLatinoBadges: Boolean): List<StreamBadge> {
 }
 
 fun Stream.hasVerifiedLatinoBadge(): Boolean =
-    displayBadges(showLatinoBadges = true).any { it.name.contains("LATINO (Verificado)") }
+    LatinoStreamRanker.hasVerifiedLatinoBadge(this)
 
 private fun StreamBadge.isLatinoProvenanceBadge(): Boolean =
     name.contains("LATINO", ignoreCase = true) ||

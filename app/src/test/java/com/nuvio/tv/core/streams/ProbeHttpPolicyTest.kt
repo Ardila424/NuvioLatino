@@ -76,4 +76,28 @@ class ProbeHttpPolicyTest {
             ProbeHttpPolicy.cooldownMs(ProbeHttpOutcome.RATE_LIMITED, null)
         )
     }
+
+    @Test
+    fun `provider probe budget caps worst case within 50 percent and resets after window`() {
+        var nowMs = 10_000L
+        val budget = ProviderProbeBudget(nowMs = { nowMs })
+
+        // TorBox: 30 probes/min * 3 API calls = 90 (+ 18 preparer + 15 checkcached <= 123 <= 150)
+        repeat(ProviderProbeBudget.TORBOX_MAX_PROBES_PER_MIN) {
+            assertNull(budget.tryAcquire("torbox"))
+        }
+        val waitMs = budget.tryAcquire("torbox")
+        assertTrue(waitMs != null && waitMs > 0L)
+
+        // Real-Debrid has its own independent 15/min budget (15 * 6 + 30 = 120 <= 125)
+        repeat(ProviderProbeBudget.REAL_DEBRID_MAX_PROBES_PER_MIN) {
+            assertNull(budget.tryAcquire("realdebrid"))
+        }
+        assertTrue(budget.tryAcquire("realdebrid") != null)
+
+        // Advancing past 60s window opens the budget again
+        nowMs += ProviderProbeBudget.WINDOW_MS + 1L
+        assertNull(budget.tryAcquire("torbox"))
+        assertNull(budget.tryAcquire("realdebrid"))
+    }
 }

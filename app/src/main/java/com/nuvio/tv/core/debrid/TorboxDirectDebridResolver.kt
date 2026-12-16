@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.debrid
 
 import android.util.Log
+import com.nuvio.tv.core.streams.ProbeHttpPolicy
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.remote.api.TorboxApi
 import com.nuvio.tv.data.remote.dto.TorboxCreateTorrentDataDto
@@ -56,7 +57,9 @@ class TorboxDirectDebridResolver @Inject constructor(
                 bypassCache = true
             )
             Log.d(TAG, "resolve: getTorrent done in ${System.currentTimeMillis() - getTorrentStartMs}ms code=${torrent.code()}")
-            if (!torrent.isSuccessful) return DirectDebridResolveResult.Stale
+            if (!torrent.isSuccessful) {
+                return torrent.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
+            }
             val files = torrent.body()?.data?.files.orEmpty()
             val file = fileSelector.selectFile(files, resolve, season, episode)
                 ?: return DirectDebridResolveResult.Stale
@@ -74,7 +77,9 @@ class TorboxDirectDebridResolver @Inject constructor(
                 appendName = false
             )
             Log.d(TAG, "resolve: requestDownloadLink done in ${System.currentTimeMillis() - linkStartMs}ms code=${link.code()}")
-            if (!link.isSuccessful) return DirectDebridResolveResult.Stale
+            if (!link.isSuccessful) {
+                return link.toRateLimitedOrNull() ?: DirectDebridResolveResult.Stale
+            }
             val url = link.body()?.data?.takeIf { it.isNotBlank() }
                 ?: return DirectDebridResolveResult.Stale
 
@@ -98,11 +103,22 @@ class TorboxDirectDebridResolver @Inject constructor(
     }
 
     private fun Response<com.nuvio.tv.data.remote.dto.TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>.toFailureForCreate(): DirectDebridResolveResult {
+        toRateLimitedOrNull()?.let { return it }
         return when (code()) {
-            401, 403 -> DirectDebridResolveResult.Error
             409 -> DirectDebridResolveResult.NotCached
             else -> DirectDebridResolveResult.Stale
         }
+    }
+
+    private fun <T> Response<T>.toRateLimitedOrNull(): DirectDebridResolveResult.RateLimited? {
+        val outcome = ProbeHttpPolicy.classify(code())
+        if (!ProbeHttpPolicy.stopsBatch(outcome)) return null
+        val cooldownMs = ProbeHttpPolicy.cooldownMs(outcome, headers()["Retry-After"])
+        return DirectDebridResolveResult.RateLimited(
+            providerId = DebridProviders.TORBOX_ID,
+            httpCode = code(),
+            retryAfterMs = cooldownMs
+        )
     }
 
     private fun buildMagnetUri(resolve: StreamClientResolve): String? {
@@ -135,4 +151,9 @@ sealed class DirectDebridResolveResult {
     data object NotCached : DirectDebridResolveResult()
     data object Stale : DirectDebridResolveResult()
     data object Error : DirectDebridResolveResult()
+    data class RateLimited(
+        val providerId: String,
+        val httpCode: Int,
+        val retryAfterMs: Long?
+    ) : DirectDebridResolveResult()
 }

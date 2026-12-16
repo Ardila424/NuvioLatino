@@ -109,6 +109,7 @@ import com.nuvio.tv.ui.components.SourceChipStatus
 import com.nuvio.tv.ui.components.P2pConsentDialog
 import com.nuvio.tv.ui.components.StreamInlineBadges
 import com.nuvio.tv.ui.components.displayBadges
+import com.nuvio.tv.ui.components.hasVerifiedLatinoBadge
 import com.nuvio.tv.ui.components.StreamOption
 import com.nuvio.tv.ui.components.StreamOptionDialog
 import com.nuvio.tv.ui.components.StreamRefreshChip
@@ -1004,9 +1005,7 @@ private fun RightStreamSection(
                     val counts = allStreams.groupingBy { it.addonName }.eachCount()
                     val verifiedCounts = if (latinoFeaturesEnabled) {
                         allStreams
-                            .filter { stream ->
-                                stream.badges.any { it.name.contains("LATINO (Verificado)") }
-                            }
+                            .filter { it.hasVerifiedLatinoBadge() }
                             .groupingBy { it.addonName }
                             .eachCount()
                     } else {
@@ -1035,16 +1034,20 @@ private fun RightStreamSection(
                     }
                 val latinoProbeStats = remember(activeStreamsForFilter) {
                     val fileVerified = activeStreamsForFilter.count { stream ->
-                        stream.badges.any {
-                            it.name.contains("LATINO (Verificado)") &&
-                                it.tagStyle != "latino-name"
-                        }
+                        !com.nuvio.tv.core.latino.LatinoStreamRanker.isVerifiedNoLatino(stream) &&
+                            stream.badges.any {
+                                it.name.contains("LATINO (Verificado)") &&
+                                    it.tagStyle != "latino-name"
+                            }
                     }
                     val nameVerified = activeStreamsForFilter.count { stream ->
-                        stream.badges.any {
-                            it.name.contains("LATINO (Verificado)") &&
-                                it.tagStyle == "latino-name"
-                        }
+                        stream.hasVerifiedLatinoBadge() && (
+                            com.nuvio.tv.core.latino.LatinoStreamRanker.isVerifiedNoLatino(stream) ||
+                                stream.badges.none {
+                                    it.name.contains("LATINO (Verificado)") &&
+                                        it.tagStyle != "latino-name"
+                                }
+                            )
                     }
                     val probed = activeStreamsForFilter.count { stream ->
                         stream.badges.any {

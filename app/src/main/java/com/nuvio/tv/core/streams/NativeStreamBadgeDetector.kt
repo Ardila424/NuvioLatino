@@ -52,6 +52,10 @@ object NativeStreamBadgeDetector {
         """(?i)(^|[^a-z0-9])(2160p?|4k|uhd)([^a-z0-9]|$)"""
     )
 
+    private val UNCACHED_MARKER_REGEX = Regex(
+        """(?i)(⬇|⏳|\[(?:tb|rd|pm|ad|dl|oc|ed)\s*(?:⬇|⏳|uncached)\]|\buncached\b)"""
+    )
+
     fun detectBadges(stream: Stream, latinTitles: List<String> = emptyList()): List<StreamBadge> {
         val badges = mutableListOf<StreamBadge>()
 
@@ -335,6 +339,12 @@ object NativeStreamBadgeDetector {
         if (parsedRes?.contains("2160", ignoreCase = true) == true || parsedRes?.contains("4k", ignoreCase = true) == true) return true
         if (stream.quality?.contains("4k", ignoreCase = true) == true || stream.quality?.contains("2160", ignoreCase = true) == true) return true
         return candidateTexts(stream).any { UHD_4K_REGEX.containsMatchIn(it) }
+    }
+
+    fun hasUncachedDebridMarker(stream: Stream): Boolean {
+        if (stream.debridCacheStatus?.state == com.nuvio.tv.domain.model.StreamDebridCacheState.NOT_CACHED) return true
+        if (stream.clientResolve?.isCached == false) return true
+        return candidateTexts(stream).any { UNCACHED_MARKER_REGEX.containsMatchIn(it) }
     }
 
     fun isSpanishOrLatino(stream: Stream, latinTitles: List<String> = emptyList()): Boolean {

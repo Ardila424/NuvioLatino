@@ -69,3 +69,49 @@ internal object ProbeHttpPolicy {
         return (fromHeader ?: defaultCooldownMs(outcome)).coerceAtMost(MAX_COOLDOWN_MS)
     }
 }
+
+/**
+ * Sliding-window per-provider probe cap so worst-case probing (batch + focus +
+ * "Verificar más") stays at or below 50% of each provider's API rate limit
+ * even after accounting for background DirectDebridStreamPreparer and checkcached.
+ */
+internal class ProviderProbeBudget(
+    private val nowMs: () -> Long = System::currentTimeMillis
+) {
+    private val lock = Any()
+    private val windowStarts = HashMap<String, ArrayDeque<Long>>()
+
+    fun limitPerMinuteFor(providerKey: String): Int = when (providerKey) {
+        "torbox" -> TORBOX_MAX_PROBES_PER_MIN
+        "realdebrid" -> REAL_DEBRID_MAX_PROBES_PER_MIN
+        "premiumize" -> PREMIUMIZE_MAX_PROBES_PER_MIN
+        else -> DIRECT_HOST_MAX_PROBES_PER_MIN
+    }
+
+    /** Reserves one probe slot for [providerKey], or returns remaining wait ms if capped. */
+    fun tryAcquire(providerKey: String): Long? {
+        val limit = limitPerMinuteFor(providerKey)
+        val now = nowMs()
+        val cutoff = now - WINDOW_MS
+        synchronized(lock) {
+            val deque = windowStarts.getOrPut(providerKey) { ArrayDeque() }
+            while (deque.firstOrNull()?.let { it <= cutoff } == true) {
+                deque.removeFirst()
+            }
+            if (deque.size >= limit) {
+                val oldest = deque.first()
+                return (oldest + WINDOW_MS - now).coerceAtLeast(1_000L)
+            }
+            deque.addLast(now)
+            return null
+        }
+    }
+
+    companion object {
+        const val WINDOW_MS = 60_000L
+        const val TORBOX_MAX_PROBES_PER_MIN = 30
+        const val REAL_DEBRID_MAX_PROBES_PER_MIN = 15
+        const val PREMIUMIZE_MAX_PROBES_PER_MIN = 20
+        const val DIRECT_HOST_MAX_PROBES_PER_MIN = 30
+    }
+}

@@ -73,9 +73,7 @@ fun QuickFilterChips(
         // recomputing on every badge change caused the chips to flicker.
         delay(250)
         val counts = withContext(Dispatchers.Default) {
-            val verifiedLatino = allStreams.count { stream ->
-                stream.badges.any { it.name.contains("LATINO (Verificado)") }
-            }
+            val verifiedLatino = allStreams.count { it.hasVerifiedLatinoBadge() }
             // "Solo Latino" only covers streams that were actually probed, which
             // today is the top REMUX batch. Show the denominator so the chip does
             // not imply that every source in the list was checked.

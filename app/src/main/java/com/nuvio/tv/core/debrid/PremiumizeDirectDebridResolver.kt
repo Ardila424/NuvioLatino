@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.debrid
 
+import com.nuvio.tv.core.streams.ProbeHttpOutcome
+import com.nuvio.tv.core.streams.ProbeHttpPolicy
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.remote.api.PremiumizeApi
 import com.nuvio.tv.domain.model.Stream
@@ -32,18 +34,29 @@ class PremiumizeDirectDebridResolver @Inject constructor(
         return try {
             val response = api.directDownload(authorization, source)
             if (!response.isSuccessful) {
-                return when (response.code()) {
-                    401, 403 -> DirectDebridResolveResult.Error
-                    else -> DirectDebridResolveResult.Stale
+                val outcome = ProbeHttpPolicy.classify(response.code())
+                if (ProbeHttpPolicy.stopsBatch(outcome)) {
+                    return DirectDebridResolveResult.RateLimited(
+                        providerId = DebridProviders.PREMIUMIZE_ID,
+                        httpCode = response.code(),
+                        retryAfterMs = ProbeHttpPolicy.cooldownMs(outcome, response.headers()["Retry-After"])
+                    )
                 }
+                return DirectDebridResolveResult.Stale
             }
             val body = response.body() ?: return DirectDebridResolveResult.Stale
             if (body.status.equals("error", ignoreCase = true)) {
                 val message = listOfNotNull(body.message, body.code).joinToString(" ").lowercase()
-                return if (message.contains("cache") || message.contains("not found")) {
-                    DirectDebridResolveResult.NotCached
-                } else {
-                    DirectDebridResolveResult.Stale
+                return when {
+                    message.contains("rate") -> DirectDebridResolveResult.RateLimited(
+                        providerId = DebridProviders.PREMIUMIZE_ID,
+                        httpCode = 429,
+                        retryAfterMs = ProbeHttpPolicy.defaultCooldownMs(ProbeHttpOutcome.RATE_LIMITED)
+                    )
+                    message.contains("cache") || message.contains("not found") -> {
+                        DirectDebridResolveResult.NotCached
+                    }
+                    else -> DirectDebridResolveResult.Stale
                 }
             }
             val file = fileSelector.selectFile(
