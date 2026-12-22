@@ -54,6 +54,37 @@ internal fun PlayerRuntimeController.showPartyMessage(text: String) {
     }
 }
 
+internal fun PlayerRuntimeController.setPartyVoiceDucking(ducked: Boolean) {
+    if (ducked) {
+        if (isUsingMpvEngine()) {
+            val view = mpvView ?: return
+            if (preVoiceMpvVolume == null) {
+                val current = view.readVolumePercent() ?: 100.0
+                preVoiceMpvVolume = current
+                view.setVolumePercent(current * PARTY_VOICE_DUCK_FACTOR)
+            }
+        } else {
+            val player = _exoPlayer ?: return
+            if (preVoiceExoVolume == null) {
+                val current = player.volume
+                preVoiceExoVolume = current
+                player.volume = (current * PARTY_VOICE_DUCK_FACTOR.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    } else {
+        preVoiceMpvVolume?.let { saved ->
+            mpvView?.setVolumePercent(saved)
+            preVoiceMpvVolume = null
+        }
+        preVoiceExoVolume?.let { saved ->
+            _exoPlayer?.volume = saved.coerceIn(0f, 1f)
+            preVoiceExoVolume = null
+        }
+    }
+}
+
+private const val PARTY_VOICE_DUCK_FACTOR = 0.2
+
 internal fun PlayerRuntimeController.showPartyPanel() {
     _uiState.update {
         it.copy(

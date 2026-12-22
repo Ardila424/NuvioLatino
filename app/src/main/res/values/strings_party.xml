@@ -75,4 +75,11 @@
     <string name="party_invite_share">Or share the code. Friends can enter it in Watch party on any Nuvio app.</string>
     <string name="party_invite_qr">Watch party invite QR code</string>
     <string name="party_phone_chat_note">Open Watch party on your phone with this profile to chat.</string>
+    <string name="party_voice_send_action">🎤 Send voice message</string>
+    <string name="party_voice_prompt">Speak to send to the group</string>
+    <string name="party_chat_recent_title">Recent messages</string>
+    <string name="party_voice_not_understood">Didn\'t understand, please try again</string>
+    <string name="party_chat_rate_limited">Wait a moment before sending another message</string>
+    <string name="party_voice_unavailable">This device doesn\'t have voice dictation</string>
+    <string name="party_chat_send_failed">Couldn\'t send message</string>
 </resources>

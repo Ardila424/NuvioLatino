@@ -476,6 +476,8 @@ class PlayerRuntimeController(
     internal var hideStreamSourceIndicatorJob: Job? = null
     internal var partyRateNudge: Float? = null
     internal var partyPreviousKey: String? = null
+    internal var preVoiceExoVolume: Float? = null
+    internal var preVoiceMpvVolume: Double? = null
     internal var hidePlayerEngineSwitchInfoJob: Job? = null
     internal var hideSubtitleDelayOverlayJob: Job? = null
     internal var subtitleAutoSyncLoadJob: Job? = null

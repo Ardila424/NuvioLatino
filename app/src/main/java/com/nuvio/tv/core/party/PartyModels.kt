@@ -238,3 +238,20 @@ data class PartyProfile(
     val imageUrl: String?,
     val color: String?,
 )
+
+@Serializable
+data class PartyChatMessage(
+    val id: String,
+    @SerialName("member_id") val memberId: String,
+    val name: String,
+    val text: String,
+    @SerialName("sent_at_ms") val sentAtMs: Long,
+)
+
+enum class PartyChatResult {
+    Sent,
+    Empty,
+    RateLimited,
+    NotInParty,
+    Failed,
+}

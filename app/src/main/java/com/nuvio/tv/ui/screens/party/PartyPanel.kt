@@ -40,13 +40,17 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.party.ActiveParty
+import com.nuvio.tv.core.party.PartyChatMessage
 import com.nuvio.tv.core.party.PartyMedia
 import com.nuvio.tv.core.party.PartyMember
 import com.nuvio.tv.core.party.PartyProfile
@@ -76,6 +80,9 @@ fun PartyPanel(
     onCatchUp: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    chatLog: List<PartyChatMessage> = emptyList(),
+    voiceInputAvailable: Boolean = false,
+    onSendVoiceMessage: () -> Unit = {},
 ) {
     Box(
         modifier = modifier
@@ -131,6 +138,9 @@ fun PartyPanel(
                         onRemove = onRemove,
                         onHostOnlyChange = onHostOnlyChange,
                         onSharingChange = onSharingChange,
+                        chatLog = chatLog,
+                        voiceInputAvailable = voiceInputAvailable,
+                        onSendVoiceMessage = onSendVoiceMessage,
                     )
                 }
             }
@@ -207,6 +217,9 @@ private fun PartyContent(
     onRemove: (PartyMember) -> Unit,
     onHostOnlyChange: (Boolean) -> Unit,
     onSharingChange: (Boolean) -> Unit,
+    chatLog: List<PartyChatMessage>,
+    voiceInputAvailable: Boolean,
+    onSendVoiceMessage: () -> Unit,
 ) {
     val contentFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { contentFocusRequester.requestFocusAfterFrames() }
@@ -226,6 +239,9 @@ private fun PartyContent(
             onRemove = onRemove,
             onHostOnlyChange = onHostOnlyChange,
             onSharingChange = onSharingChange,
+            chatLog = chatLog,
+            voiceInputAvailable = voiceInputAvailable,
+            onSendVoiceMessage = onSendVoiceMessage,
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(contentFocusRequester),
@@ -247,6 +263,9 @@ private fun PartyDetailsList(
     onRemove: (PartyMember) -> Unit,
     onHostOnlyChange: (Boolean) -> Unit,
     onSharingChange: (Boolean) -> Unit,
+    chatLog: List<PartyChatMessage>,
+    voiceInputAvailable: Boolean,
+    onSendVoiceMessage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmSwitch by remember { mutableStateOf(false) }
@@ -311,6 +330,14 @@ private fun PartyDetailsList(
             onRemove = onRemove,
             selfBehindMs = behindMs,
         )
+        if (voiceInputAvailable || chatLog.isNotEmpty()) {
+            VoiceChatSection(
+                party = party,
+                chatLog = chatLog,
+                voiceInputAvailable = voiceInputAvailable,
+                onSendVoiceMessage = onSendVoiceMessage,
+            )
+        }
         if (party.isHost) {
             HostSettings(
                 party = party,
@@ -343,6 +370,59 @@ private fun PartyDetailsList(
             },
             onDismiss = { confirmSwitch = false },
         )
+    }
+}
+
+@Composable
+private fun VoiceChatSection(
+    party: ActiveParty,
+    chatLog: List<PartyChatMessage>,
+    voiceInputAvailable: Boolean,
+    onSendVoiceMessage: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
+    ) {
+        if (voiceInputAvailable) {
+            DialogButton(
+                text = stringResource(R.string.party_voice_send_action),
+                onClick = onSendVoiceMessage,
+                isPrimary = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        val recent = remember(chatLog) { chatLog.takeLast(10) }
+        if (recent.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.party_chat_recent_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NuvioTheme.colors.TextTertiary,
+                )
+                val youLabel = stringResource(R.string.party_you)
+                recent.forEach { message ->
+                    val senderLabel = if (message.memberId == party.memberId) youLabel else message.name
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = NuvioTheme.colors.TextPrimary)) {
+                                append("$senderLabel: ")
+                            }
+                            append(message.text)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.colors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

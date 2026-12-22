@@ -86,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -151,12 +152,21 @@ import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.party.PartyAction
+import com.nuvio.tv.core.party.PartyChatResult
 import com.nuvio.tv.core.party.PartyMedia
 import com.nuvio.tv.core.party.PartyNotice
 import com.nuvio.tv.core.party.PartySync
 import com.nuvio.tv.ui.screens.party.ConfirmDialog
+import com.nuvio.tv.ui.screens.party.PARTY_CHAT_BUBBLE_EXIT_MS
+import com.nuvio.tv.ui.screens.party.PARTY_CHAT_BUBBLE_MS
+import com.nuvio.tv.ui.screens.party.PARTY_CHAT_MAX_BUBBLES
+import com.nuvio.tv.ui.screens.party.PartyChatBubbleEntry
+import com.nuvio.tv.ui.screens.party.PartyChatBubbles
 import com.nuvio.tv.ui.screens.party.PartyPanel
 import com.nuvio.tv.ui.screens.party.PartyStatusPill
+import com.nuvio.tv.ui.screens.party.isVoiceInputAvailable
+import com.nuvio.tv.ui.screens.party.rememberPartyVoiceLauncher
+import kotlinx.coroutines.launch
 import com.nuvio.tv.core.player.PlayerWindowBackdrop
 import com.nuvio.tv.ui.util.keepLtr
 import com.nuvio.tv.ui.util.localizeEpisodeTitle
@@ -225,7 +235,9 @@ fun PlayerScreen(
     val partyAvailable by viewModel.party.available.collectAsState()
     val partyCanUse by viewModel.party.canUse.collectAsState()
     val partyProfile by viewModel.party.profile.collectAsState()
+    val partyChatLog by viewModel.party.chatLog.collectAsState()
     var partyNotice by remember { mutableStateOf<PartyNotice?>(null) }
+    var partyChatBubbles by remember { mutableStateOf<List<PartyChatBubbleEntry>>(emptyList()) }
     LaunchedEffect(Unit) {
         viewModel.party.notices.collectLatest { next ->
             partyNotice = next
@@ -233,10 +245,55 @@ fun PlayerScreen(
             partyNotice = null
         }
     }
+    LaunchedEffect(partyState.party?.id) {
+        if (partyState.party == null) partyChatBubbles = emptyList()
+    }
+    LaunchedEffect(viewModel.party) {
+        viewModel.party.chat.collect { message ->
+            launch {
+                val withoutDup = partyChatBubbles.filterNot { it.message.id == message.id }
+                partyChatBubbles = (withoutDup + PartyChatBubbleEntry(message, visible = true))
+                    .takeLast(PARTY_CHAT_MAX_BUBBLES)
+                kotlinx.coroutines.delay(PARTY_CHAT_BUBBLE_MS)
+                partyChatBubbles = partyChatBubbles.map {
+                    if (it.message.id == message.id) it.copy(visible = false) else it
+                }
+                kotlinx.coroutines.delay(PARTY_CHAT_BUBBLE_EXIT_MS)
+                partyChatBubbles = partyChatBubbles.filterNot { it.message.id == message.id }
+            }
+        }
+    }
     val postPlayRecommendationState by viewModel.postPlayRecommendationUiState.collectAsState()
     val effectiveAutoplayEnabled by viewModel.effectiveAutoplayEnabled.collectAsState(initial = false)
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val partyCoroutineScope = rememberCoroutineScope()
+    val partyVoiceAvailable = remember(context) { isVoiceInputAvailable(context) }
+    val launchPartyVoice = rememberPartyVoiceLauncher(
+        onResult = { spoken ->
+            partyCoroutineScope.launch {
+                when (viewModel.party.sendChat(spoken)) {
+                    PartyChatResult.Sent -> Unit
+                    PartyChatResult.Empty ->
+                        viewModel.showPartyMessage(context.getString(R.string.party_voice_not_understood))
+                    PartyChatResult.RateLimited ->
+                        viewModel.showPartyMessage(context.getString(R.string.party_chat_rate_limited))
+                    PartyChatResult.NotInParty,
+                    PartyChatResult.Failed ->
+                        viewModel.showPartyMessage(context.getString(R.string.party_chat_send_failed))
+                }
+            }
+        },
+        onNoSpeech = {
+            viewModel.showPartyMessage(context.getString(R.string.party_voice_not_understood))
+        },
+        onUnavailable = {
+            viewModel.showPartyMessage(context.getString(R.string.party_voice_unavailable))
+        },
+        onListeningChanged = { listening ->
+            viewModel.setPartyVoiceDucking(listening)
+        },
+    )
     val isRtl = isRtlLayout()
     val containerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -706,6 +763,18 @@ fun PlayerScreen(
                 }
 
                 val keyCode = keyEvent.nativeKeyEvent.keyCode
+                val isPartyVoiceKey = keyCode == KeyEvent.KEYCODE_SEARCH ||
+                    keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
+                    keyCode == KeyEvent.KEYCODE_ASSIST
+                if (isPartyVoiceKey && partyState.party != null && uiState.error == null) {
+                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP) {
+                        if (uiState.showPartyPanel) {
+                            viewModel.onEvent(PlayerEvent.OnDismissPartyPanel)
+                        }
+                        launchPartyVoice()
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (keyCode != KeyEvent.KEYCODE_CAPTIONS && keyCode != KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK) {
                     return@onPreviewKeyEvent false
                 }
@@ -1790,6 +1859,22 @@ fun PlayerScreen(
                     .padding(top = 28.dp)
                     .then(playerControlsDim)
             )
+            if (uiState.error == null && !uiState.showPartyPanel) {
+                val bubbleBottomPadding by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = if (playerControlsVisible) 188.dp else 36.dp,
+                    animationSpec = tween(PLAYER_CONTROLS_FADE_DURATION_MS),
+                    label = "partyChatBubbleBottom"
+                )
+                PartyChatBubbles(
+                    bubbles = partyChatBubbles,
+                    selfMemberId = party.memberId,
+                    members = party.members,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 32.dp, bottom = bubbleBottomPadding)
+                        .zIndex(2.25f)
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -2054,6 +2139,12 @@ fun PlayerScreen(
                         viewModel.onEvent(PlayerEvent.OnDismissPartyPanel)
                     },
                     onClose = { viewModel.onEvent(PlayerEvent.OnDismissPartyPanel) },
+                    chatLog = partyChatLog,
+                    voiceInputAvailable = partyVoiceAvailable,
+                    onSendVoiceMessage = {
+                        viewModel.onEvent(PlayerEvent.OnDismissPartyPanel)
+                        launchPartyVoice()
+                    },
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }

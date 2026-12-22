@@ -2,6 +2,7 @@ package com.nuvio.tv.core.party
 
 import android.util.Log
 import com.nuvio.tv.core.auth.AuthManager
+import com.nuvio.tv.core.diagnostics.NuvioEvents
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.sync.SyncClientIdentity
 import com.nuvio.tv.data.remote.supabase.AvatarRepository
@@ -78,6 +79,15 @@ class PartyRepository @Inject constructor(
 
     private val _sharedStream = MutableStateFlow<PartyStream?>(null)
     val sharedStream: StateFlow<PartyStream?> = _sharedStream.asStateFlow()
+
+    private val chatRateLimiter = PartyChatRateLimiter()
+    private val chatLogStore = PartyChatLog()
+
+    private val _chat = MutableSharedFlow<PartyChatMessage>(extraBufferCapacity = 16)
+    val chat: SharedFlow<PartyChatMessage> = _chat.asSharedFlow()
+
+    private val _chatLog = MutableStateFlow<List<PartyChatMessage>>(emptyList())
+    val chatLog: StateFlow<List<PartyChatMessage>> = _chatLog.asStateFlow()
 
     private val _available = MutableStateFlow(serverConfiguration.capabilities.watchParty)
     val available: StateFlow<Boolean> = _available.asStateFlow()
@@ -305,6 +315,40 @@ class PartyRepository @Inject constructor(
         session.launch { coordinatorLoop() }
     }
 
+    suspend fun sendChat(text: String): PartyChatResult {
+        val sanitized = PartyChat.sanitize(text) ?: return PartyChatResult.Empty
+        return withContext(dispatcher) {
+            val party = _state.value.party ?: return@withContext PartyChatResult.NotInParty
+            val activeChannel = channel
+            if (!party.connected || activeChannel == null || !activeChannel.isConnected) {
+                return@withContext PartyChatResult.Failed
+            }
+            if (!chatRateLimiter.tryAcquire()) return@withContext PartyChatResult.RateLimited
+            val displayName = party.member(party.memberId)?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: profile.value.name.trim().takeIf { it.isNotEmpty() }
+                ?: DEFAULT_NAME
+            val message = PartyChatMessage(
+                id = PartyChat.newMessageId(),
+                memberId = party.memberId,
+                name = displayName,
+                text = sanitized,
+                sentAtMs = clock.nowMs(),
+            )
+            val sent = runCatching { activeChannel.send("chat", encodeChat(message)) }
+                .onFailure { Log.w(TAG, "Watch party chat send failed", it) }
+                .isSuccess
+            if (!sent) return@withContext PartyChatResult.Failed
+            if (chatLogStore.add(message)) {
+                _chatLog.value = chatLogStore.messages()
+                _chat.tryEmit(message)
+            }
+            if (NuvioEvents.isEnabled()) {
+                NuvioEvents.emit("party_chat_sent", "len" to sanitized.length)
+            }
+            PartyChatResult.Sent
+        }
+    }
+
     private suspend fun stopSession() {
         sessionJob?.cancel()
         sessionJob = null
@@ -317,6 +361,9 @@ class PartyRepository @Inject constructor(
         localPresence = null
         _playback.value = null
         _sharedStream.value = null
+        chatLogStore.clear()
+        chatRateLimiter.reset()
+        _chatLog.value = emptyList()
         _state.value = PartyUiState()
     }
 
@@ -385,6 +432,27 @@ class PartyRepository @Inject constructor(
                     ?.takeIf { it !is JsonNull }
                     ?.let { decode(it, PartyStream.serializer()) }
                     ?.takeIf { isShareableStreamUrl(it.url) }
+            }
+            "chat" -> onChat(payload)
+        }
+    }
+
+    private fun onChat(payload: JsonObject) {
+        val party = _state.value.party ?: return
+        val raw = decode(payload, PartyChatMessage.serializer()) ?: return
+        if (raw.memberId == party.memberId) return
+        val member = party.member(raw.memberId) ?: return
+        val cleanId = raw.id.trim().take(64).ifBlank { return }
+        val cleanText = PartyChat.sanitize(raw.text) ?: return
+        val displayName = member.displayName.trim().ifBlank {
+            PartyChat.sanitize(raw.name) ?: DEFAULT_NAME
+        }
+        val message = raw.copy(id = cleanId, name = displayName, text = cleanText)
+        if (chatLogStore.add(message)) {
+            _chatLog.value = chatLogStore.messages()
+            _chat.tryEmit(message)
+            if (NuvioEvents.isEnabled()) {
+                NuvioEvents.emit("party_chat_received", "len" to cleanText.length)
             }
         }
     }
@@ -677,6 +745,9 @@ class PartyRepository @Inject constructor(
 
     private fun encodePresence(presence: PartyPresence): JsonObject =
         PartyApi.json.encodeToJsonElement(PartyPresence.serializer(), presence).jsonObject
+
+    private fun encodeChat(message: PartyChatMessage): JsonObject =
+        PartyApi.json.encodeToJsonElement(PartyChatMessage.serializer(), message).jsonObject
 
     private fun <T> decode(element: JsonElement, serializer: KSerializer<T>): T? =
         runCatching { PartyApi.json.decodeFromJsonElement(serializer, element) }.getOrNull()

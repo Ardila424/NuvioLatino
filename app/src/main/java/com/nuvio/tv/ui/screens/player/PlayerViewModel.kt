@@ -187,6 +187,10 @@ class PlayerViewModel @Inject constructor(
 
     fun currentPartyStream() = controller.currentPartyStream()
 
+    fun setPartyVoiceDucking(ducked: Boolean) = controller.setPartyVoiceDucking(ducked)
+
+    fun showPartyMessage(text: String) = controller.showPartyMessage(text)
+
     private val postPlayRecommendationController = PostPlayRecommendationController(
         playbackController = controller,
         playerSettingsDataStore = playerSettingsDataStore,

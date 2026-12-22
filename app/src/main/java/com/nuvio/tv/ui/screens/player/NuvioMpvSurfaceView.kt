@@ -344,6 +344,21 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         mpv.setPropertyDouble("speed", speed.toDouble())
     }
 
+    fun readVolumePercent(): Double? {
+        if (!initialized) return null
+        return runCatching { mpv.getPropertyDouble("volume") }.getOrNull()
+    }
+
+    fun setVolumePercent(percent: Double) {
+        if (!initialized) return
+        val clamped = percent.coerceIn(0.0, MPV_MAX_VOLUME_PERCENT)
+        runCatching {
+            mpv.setPropertyDouble("volume", clamped)
+        }.onFailure {
+            Log.w(TAG, "Failed to set volume on mpv (percent=$clamped): ${it.message}")
+        }
+    }
+
     fun applyAudioAmplificationDb(db: Int) {
         if (!initialized) return
         val clampedDb = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
