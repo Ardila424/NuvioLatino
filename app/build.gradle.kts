@@ -252,11 +252,8 @@ android {
             buildConfigField("String", "SPONSOR_NAMES", buildConfigString(sponsorNames))
         }
         release {
-            // -PquickTv=true: local test builds for the TV skip R8 (the slowest step). Never for
-            // published releases: the APK is bigger and less optimized.
-            val quickTv = providers.gradleProperty("quickTv").orNull == "true"
-            isMinifyEnabled = !quickTv
-            isShrinkResources = !quickTv
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
