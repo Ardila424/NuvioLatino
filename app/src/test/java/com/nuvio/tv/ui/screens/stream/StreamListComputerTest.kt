@@ -14,7 +14,7 @@ class StreamListComputerTest {
     }
 
     @Test
-    fun `remux 1080p outranks web-dl 4k by default`() {
+    fun `any 4k outranks remux 1080p by default`() {
         val webDl4k = stream(
             name = "TorBox · 4K",
             title = "Movie.2025.2160p.WEB-DL.DV.H265-GRP",
@@ -32,7 +32,7 @@ class StreamListComputerTest {
             quickFilter = StreamQuickFilter.ALL
         )
 
-        assertEquals(listOf(remux1080, webDl4k), sorted)
+        assertEquals(listOf(webDl4k, remux1080), sorted)
     }
 
     @Test

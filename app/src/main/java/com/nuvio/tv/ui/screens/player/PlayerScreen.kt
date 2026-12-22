@@ -270,6 +270,8 @@ fun PlayerScreen(
     val context = LocalContext.current
     val partyCoroutineScope = rememberCoroutineScope()
     val partyVoiceAvailable = remember(context) { isVoiceInputAvailable(context) }
+    // True once a held OK has started dictation, so its release does not also toggle play/pause.
+    val partyOkHold = remember { mutableStateOf(false) }
     val launchPartyVoice = rememberPartyVoiceLauncher(
         onResult = { spoken ->
             partyCoroutineScope.launch {
@@ -940,6 +942,35 @@ fun PlayerScreen(
                         postPlayRecommendationState.isVisible ||
                         uiState.error != null
                 if (panelOrDialogOpen) return@onKeyEvent false
+
+                // Watch Party: holding OK (controls hidden) opens voice dictation. The remote mic key
+                // (VOICE_ASSIST on the Onn) is taken by the system for Google Assistant and never
+                // reaches apps. A short press still toggles play/pause, now on release.
+                val okKeyCode = keyEvent.nativeKeyEvent.keyCode
+                val isOkKey = okKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    okKeyCode == KeyEvent.KEYCODE_ENTER ||
+                    okKeyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+                if (isOkKey && partyState.party != null && partyVoiceAvailable &&
+                    !uiState.showControls && !uiState.showPauseOverlay
+                ) {
+                    when (keyEvent.nativeKeyEvent.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                partyOkHold.value = false
+                            } else if (!partyOkHold.value) {
+                                partyOkHold.value = true
+                                launchPartyVoice()
+                            }
+                        }
+                        KeyEvent.ACTION_UP -> {
+                            if (!partyOkHold.value) {
+                                viewModel.onEvent(PlayerEvent.OnPlayPause)
+                            }
+                            partyOkHold.value = false
+                        }
+                    }
+                    return@onKeyEvent true
+                }
 
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP) {
                     when (keyEvent.nativeKeyEvent.keyCode) {

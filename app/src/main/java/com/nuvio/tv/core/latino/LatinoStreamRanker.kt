@@ -42,6 +42,11 @@ internal object LatinoStreamRanker {
         val sizeBytes: Long
     ) : Comparable<QualitySortKey> {
         override fun compareTo(other: QualitySortKey): Int {
+            // 4K always leads (user request): a 1080p REMUX must not sit above every 4K source.
+            // Inside each tier the order stays REMUX > IMAX > source > resolution > HDR > size.
+            val is4kTier = resolution >= UHD_RESOLUTION_SCORE
+            val otherIs4kTier = other.resolution >= UHD_RESOLUTION_SCORE
+            if (is4kTier != otherIs4kTier) return if (is4kTier) 1 else -1
             if (isRemux != other.isRemux) return if (isRemux) 1 else -1
             if (isImax != other.isImax) return if (isImax) 1 else -1
             if (sourceQuality != other.sourceQuality) return sourceQuality.compareTo(other.sourceQuality)
@@ -50,6 +55,8 @@ internal object LatinoStreamRanker {
             return sizeBytes.compareTo(other.sizeBytes)
         }
     }
+
+    private const val UHD_RESOLUTION_SCORE = 40
 
     private val DV_REGEX = Regex("""(?i)(^|[^a-z0-9])dv([^a-z0-9]|$)""")
 
@@ -177,7 +184,7 @@ internal object LatinoStreamRanker {
     fun resolutionScore(stream: Stream): Int = resolutionScore(stream, contentText(stream))
 
     private fun resolutionScore(stream: Stream, text: String): Int {
-        if (NativeStreamBadgeDetector.is4K(stream)) return 40
+        if (NativeStreamBadgeDetector.is4K(stream)) return UHD_RESOLUTION_SCORE
         return when {
             text.contains("1080") -> 30
             text.contains("720") -> 10
