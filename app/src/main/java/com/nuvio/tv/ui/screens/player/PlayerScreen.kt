@@ -275,10 +275,9 @@ fun PlayerScreen(
     // True while the voice dictation activity is in front, so its ON_PAUSE does not pause the
     // movie (a pause would also be broadcast to the rest of the party).
     val partyVoiceListening = remember { mutableStateOf(false) }
-    val launchPartyVoice = rememberPartyVoiceLauncher(
-        onResult = { spoken ->
-            partyCoroutineScope.launch {
-                when (viewModel.party.sendChat(spoken)) {
+    val sendPartyChat: (String) -> Unit = { text ->
+        partyCoroutineScope.launch {
+            when (viewModel.party.sendChat(text)) {
                     PartyChatResult.Sent -> Unit
                     PartyChatResult.Empty ->
                         viewModel.showPartyMessage(context.getString(R.string.party_voice_not_understood))
@@ -289,7 +288,9 @@ fun PlayerScreen(
                         viewModel.showPartyMessage(context.getString(R.string.party_chat_send_failed))
                 }
             }
-        },
+    }
+    val launchPartyVoice = rememberPartyVoiceLauncher(
+        onResult = sendPartyChat,
         onNoSpeech = {
             viewModel.showPartyMessage(context.getString(R.string.party_voice_not_understood))
         },
@@ -1920,6 +1921,26 @@ fun PlayerScreen(
             }
         }
 
+        // In-app dictation has no system window, so show that the mic is open.
+        AnimatedVisibility(
+            visible = partyVoiceListening.value,
+            enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
+            exit = fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 48.dp)
+                .zIndex(2.3f)
+        ) {
+            Text(
+                text = stringResource(R.string.party_voice_listening),
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            )
+        }
+
         AnimatedVisibility(
             visible = uiState.showPlayerEngineSwitchInfo && uiState.error == null,
             enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
@@ -2188,6 +2209,7 @@ fun PlayerScreen(
                         viewModel.onEvent(PlayerEvent.OnDismissPartyPanel)
                         launchPartyVoice()
                     },
+                    onSendTextMessage = sendPartyChat,
                     modifier = Modifier.align(Alignment.CenterEnd)
                 )
             }

@@ -13,13 +13,13 @@ class MemoryBudgetTierTest {
     private val twoGbRam = 2L * 1024L * 1024L * 1024L
 
     @Test
-    fun `1 GB TV with a 512 MB largeHeap budgets from half the heap`() {
+    fun `1 GB TV with a 512 MB largeHeap budgets from three quarters of the heap`() {
         // mt5867 TV: dalvik.vm.heapsize 512m, MemTotal 934536 kB
         val snapshot = MemoryBudget.snapshotFor(maxHeapMb = 512L, physicalRamBytes = oneGbTvRam)
-        assertEquals(256L, snapshot.heapMb)
+        assertEquals(384L, snapshot.heapMb)
         assertTrue(snapshot.isLowRamTier)
-        assertEquals(100, snapshot.budgetMb)
-        assertEquals(95, snapshot.conversionBudgetMb)
+        assertEquals(174, snapshot.budgetMb)
+        assertEquals(165, snapshot.conversionBudgetMb)
         assertEquals(16, snapshot.tierMaxChunkMb)
     }
 

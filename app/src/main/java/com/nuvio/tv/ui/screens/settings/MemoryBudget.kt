@@ -137,11 +137,14 @@ object MemoryBudget {
     }
 
     // Some 1 GB TVs ship dalvik.vm.heapsize=512m, so largeHeap reports a high-RAM heap on a device
-    // that can't back it. Only that case is resized: half the heap, the same 1 GB class as
-    // NuvioExoPlayerPerformanceHelper.getSafeNativeMemoryLimitMb().
+    // that can't back it. Only that case is resized, the same 1 GB class as
+    // NuvioExoPlayerPerformanceHelper.getSafeNativeMemoryLimitMb(). Nuvio Latino uses three quarters
+    // of the heap (174 MB buffer instead of 100 MB): with 100 MB, light 4K files that played on
+    // older versions kept rebuffering on 1080p Google TVs. Still low-RAM tier, so its chunk cap and
+    // reserve stay.
     internal fun budgetHeapMb(maxHeapMb: Long, physicalRamBytes: Long): Long =
         if (maxHeapMb >= HIGH_HEAP_THRESHOLD_MB && physicalRamBytes in 1 until ONE_GB_CLASS_MAX_BYTES) {
-            maxHeapMb / 2
+            maxHeapMb * 3 / 4
         } else {
             maxHeapMb
         }

@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +42,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -83,6 +88,7 @@ fun PartyPanel(
     chatLog: List<PartyChatMessage> = emptyList(),
     voiceInputAvailable: Boolean = false,
     onSendVoiceMessage: () -> Unit = {},
+    onSendTextMessage: (String) -> Unit = {},
 ) {
     Box(
         modifier = modifier
@@ -141,6 +147,7 @@ fun PartyPanel(
                         chatLog = chatLog,
                         voiceInputAvailable = voiceInputAvailable,
                         onSendVoiceMessage = onSendVoiceMessage,
+                        onSendTextMessage = onSendTextMessage,
                     )
                 }
             }
@@ -220,6 +227,7 @@ private fun PartyContent(
     chatLog: List<PartyChatMessage>,
     voiceInputAvailable: Boolean,
     onSendVoiceMessage: () -> Unit,
+    onSendTextMessage: (String) -> Unit,
 ) {
     val contentFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { contentFocusRequester.requestFocusAfterFrames() }
@@ -242,6 +250,7 @@ private fun PartyContent(
             chatLog = chatLog,
             voiceInputAvailable = voiceInputAvailable,
             onSendVoiceMessage = onSendVoiceMessage,
+            onSendTextMessage = onSendTextMessage,
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(contentFocusRequester),
@@ -266,6 +275,7 @@ private fun PartyDetailsList(
     chatLog: List<PartyChatMessage>,
     voiceInputAvailable: Boolean,
     onSendVoiceMessage: () -> Unit,
+    onSendTextMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmSwitch by remember { mutableStateOf(false) }
@@ -330,14 +340,13 @@ private fun PartyDetailsList(
             onRemove = onRemove,
             selfBehindMs = behindMs,
         )
-        if (voiceInputAvailable || chatLog.isNotEmpty()) {
-            VoiceChatSection(
-                party = party,
-                chatLog = chatLog,
-                voiceInputAvailable = voiceInputAvailable,
-                onSendVoiceMessage = onSendVoiceMessage,
-            )
-        }
+        VoiceChatSection(
+            party = party,
+            chatLog = chatLog,
+            voiceInputAvailable = voiceInputAvailable,
+            onSendVoiceMessage = onSendVoiceMessage,
+            onSendTextMessage = onSendTextMessage,
+        )
         if (party.isHost) {
             HostSettings(
                 party = party,
@@ -379,7 +388,11 @@ private fun VoiceChatSection(
     chatLog: List<PartyChatMessage>,
     voiceInputAvailable: Boolean,
     onSendVoiceMessage: () -> Unit,
+    onSendTextMessage: (String) -> Unit,
 ) {
+    var typing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    val inputFocus = remember { FocusRequester() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
@@ -390,6 +403,52 @@ private fun VoiceChatSection(
                 onClick = onSendVoiceMessage,
                 isPrimary = false,
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // Typed messages: also the way to chat on TVs without a usable mic.
+        if (!typing) {
+            DialogButton(
+                text = stringResource(R.string.party_text_send_action),
+                onClick = { typing = true },
+                isPrimary = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(50)
+                runCatching { inputFocus.requestFocus() }
+            }
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it.take(200) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        val text = draft.trim()
+                        if (text.isNotEmpty()) onSendTextMessage(text)
+                        draft = ""
+                        typing = false
+                    }
+                ),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+                cursorBrush = SolidColor(Color.White),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(inputFocus)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                decorationBox = { inner ->
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.party_text_hint),
+                            color = Color.White.copy(alpha = 0.5f),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                    inner()
+                },
             )
         }
         val recent = remember(chatLog) { chatLog.takeLast(10) }

@@ -76,6 +76,9 @@
     <string name="party_invite_qr">Watch party invite QR code</string>
     <string name="party_phone_chat_note">Open Watch party on your phone with this profile to chat.</string>
     <string name="party_voice_send_action">🎤 Send voice message</string>
+    <string name="party_voice_listening">🎤 Listening… speak now</string>
+    <string name="party_text_send_action">⌨ Type a message</string>
+    <string name="party_text_hint">Type and press Send</string>
     <string name="party_voice_prompt">Speak to send to the group</string>
     <string name="party_chat_recent_title">Recent messages</string>
     <string name="party_voice_not_understood">Didn\'t understand, please try again</string>

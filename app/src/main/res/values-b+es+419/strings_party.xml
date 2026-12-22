@@ -76,6 +76,9 @@
     <string name="party_invite_qr">Código QR de invitación para ver en grupo</string>
     <string name="party_phone_chat_note">Abre Watch party en tu teléfono con este perfil para chatear.</string>
     <string name="party_voice_send_action">🎤 Enviar mensaje por voz</string>
+    <string name="party_voice_listening">🎤 Escuchando… habla ahora</string>
+    <string name="party_text_send_action">⌨ Escribir mensaje</string>
+    <string name="party_text_hint">Escribe y pulsa Enviar</string>
     <string name="party_voice_prompt">Habla para enviar al grupo</string>
     <string name="party_chat_recent_title">Mensajes recientes</string>
     <string name="party_voice_not_understood">No se entendió, intenta de nuevo</string>
