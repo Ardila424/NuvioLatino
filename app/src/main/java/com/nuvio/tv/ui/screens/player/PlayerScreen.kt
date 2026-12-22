@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1751,6 +1752,11 @@ fun PlayerScreen(
                     null
                 },
                 partyActive = partyState.party != null,
+                onPartyVoice = if (partyState.party != null && partyVoiceAvailable) {
+                    { launchPartyVoice() }
+                } else {
+                    null
+                },
                 onShowAudioDialog = { viewModel.onEvent(PlayerEvent.OnShowAudioOverlay) },
                 onShowSubtitleDialog = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
                 onToggleSubtitles = { viewModel.onEvent(PlayerEvent.OnToggleSubtitles) },
@@ -2950,6 +2956,7 @@ private fun PlayerControlsOverlay(
     onShowSourcesPanel: () -> Unit,
     onShowPartyPanel: (() -> Unit)?,
     partyActive: Boolean,
+    onPartyVoice: (() -> Unit)? = null,
     onShowAudioDialog: () -> Unit,
     onShowSubtitleDialog: () -> Unit,
     onToggleSubtitles: () -> Unit,
@@ -3275,6 +3282,19 @@ private fun PlayerControlsOverlay(
                             onDownKey = onHideControls,
                             onFocused = onResetHideTimer,
                             contentColor = if (partyActive) NuvioTheme.colors.Secondary else Color.White
+                        )
+                    }
+
+                    // One press from the controls instead of opening the party panel first.
+                    if (onPartyVoice != null) {
+                        ControlButton(
+                            icon = Icons.Rounded.Mic,
+                            contentDescription = stringResource(R.string.party_voice_send_action),
+                            onClick = onPartyVoice,
+                            upFocusRequester = progressUpTarget,
+                            onDownKey = onHideControls,
+                            onFocused = onResetHideTimer,
+                            contentColor = NuvioTheme.colors.Secondary
                         )
                     }
 
