@@ -46,7 +46,8 @@ internal object LatinoStreamRanker {
             // Inside each tier the order stays REMUX > IMAX > source > resolution > HDR > size.
             val is4kTier = resolution >= UHD_RESOLUTION_SCORE
             val otherIs4kTier = other.resolution >= UHD_RESOLUTION_SCORE
-            if (is4kTier != otherIs4kTier) return if (is4kTier) 1 else -1
+            // On devices that cannot decode 4K, 4K goes last instead: it would only fail there.
+            if (is4kTier != otherIs4kTier) return if (is4kTier == uhdPlaybackSupported) 1 else -1
             if (isRemux != other.isRemux) return if (isRemux) 1 else -1
             if (isImax != other.isImax) return if (isImax) 1 else -1
             if (sourceQuality != other.sourceQuality) return sourceQuality.compareTo(other.sourceQuality)
@@ -57,6 +58,10 @@ internal object LatinoStreamRanker {
     }
 
     private const val UHD_RESOLUTION_SCORE = 40
+
+    /** Set at startup from the device decoders (VideoDecoderCapabilities). */
+    @Volatile
+    var uhdPlaybackSupported: Boolean = true
 
     private val DV_REGEX = Regex("""(?i)(^|[^a-z0-9])dv([^a-z0-9]|$)""")
 

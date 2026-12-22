@@ -175,6 +175,21 @@ class LatinoStreamRankerTest {
         assertTrue(LatinoStreamRanker.qualitySortKey(hdr10Plus) > LatinoStreamRanker.qualitySortKey(hdr))
     }
 
+    @Test
+    fun `qualitySortKey puts 4K last on devices that cannot decode it`() {
+        val webDl4k = stream(name = "Movie 2160p WEB-DL DV")
+        val remux1080 = stream(name = "Movie 1080p REMUX BluRay")
+        val web1080 = stream(name = "Movie 1080p WEB-DL")
+        try {
+            LatinoStreamRanker.uhdPlaybackSupported = false
+            assertTrue(LatinoStreamRanker.qualitySortKey(remux1080) > LatinoStreamRanker.qualitySortKey(webDl4k))
+            assertTrue(LatinoStreamRanker.qualitySortKey(web1080) > LatinoStreamRanker.qualitySortKey(webDl4k))
+            assertTrue(LatinoStreamRanker.qualitySortKey(remux1080) > LatinoStreamRanker.qualitySortKey(web1080))
+        } finally {
+            LatinoStreamRanker.uhdPlaybackSupported = true
+        }
+    }
+
     private fun stream(
         name: String = "Movie 1080p",
         quality: String? = null,

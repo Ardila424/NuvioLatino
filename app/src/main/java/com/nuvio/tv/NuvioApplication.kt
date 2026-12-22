@@ -117,6 +117,10 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         // Before super.onCreate(): Hilt creates injected services there, and the budget is read once.
         MemoryBudget.init(this)
         super.onCreate()
+        Thread({
+            com.nuvio.tv.core.latino.LatinoStreamRanker.uhdPlaybackSupported =
+                com.nuvio.tv.core.player.VideoDecoderCapabilities.supportsUhdHevc()
+        }, "decoder-caps").start()
         registerActivityLifecycleCallbacks(com.nuvio.tv.core.usenet.UsenetAppLifecycle())
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
