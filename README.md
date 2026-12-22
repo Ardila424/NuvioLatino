@@ -49,10 +49,26 @@ Una versión no oficial de Nuvio TV que te dice, antes de reproducir, cuáles fu
 
 ## Qué hace
 
-- **Te dice si el audio es latino** sin abrir fuente por fuente.
-- **Filtra y ordena** para que las mejores fuentes aparezcan primero.
-- **Muestra la calidad** de cada fuente: 4K, HDR, Atmos, DTS, 5.1 y más.
+- **Te dice si el audio es latino** sin abrir fuente por fuente, y comprueba el archivo real cuando hace falta.
+- **Ordena por calidad**: el 4K siempre va primero y, dentro de cada resolución, REMUX > IMAX > origen (BluRay > WEB-DL) > HDR > tamaño.
+- **Reproduce la pista latina**: si el archivo trae Latino y Castellano, elige sola la pista latina.
+- **Explica cada veredicto**: mantén presionada una fuente para ver sus pistas de audio y por qué es (o no) latina.
+- **Agrupa duplicados**: la misma fuente repetida por varios addons aparece una vez con `+N`; las copias siguen disponibles al mantenerla presionada.
+- **Continuidad en series**: en el siguiente episodio prioriza la misma release y el mismo subtítulo.
+- **Muestra la calidad** de cada fuente: 4K, IMAX, REMUX, HDR, Atmos, DTS, 5.1 y más.
 - **Cambia con el idioma de la app**: español activa las funciones latinas; inglés deja una experiencia Nuvio normal.
+
+---
+
+## Watch Party con mensajes de voz
+
+Mira lo mismo, sincronizado, con otra persona en otro TV. Durante el grupo puedes mandar mensajes **hablándole al control**:
+
+1. Con el grupo activo y los controles ocultos, **mantén presionado OK** (o pulsa el botón 🎤 de la barra de controles).
+2. Habla. Tu mensaje aparece como una **burbuja de texto** en la pantalla de todos, sin sonido.
+3. La película no se pausa: solo baja el volumen mientras dictas.
+
+Crea el grupo desde el ícono de grupo en los controles del reproductor; los demás se unen en `Ajustes → Watch Party → Unirse` con el código. Requiere iniciar sesión y un TV con dictado por voz de Google.
 
 ---
 
@@ -61,9 +77,13 @@ Una versión no oficial de Nuvio TV que te dice, antes de reproducir, cuáles fu
 | Insignia | Qué significa |
 |---|---|
 | `LATINO ✓` | Audio latino confirmado. Verde sólido: comprobado en el archivo. Verde con borde: la tarjeta lo indica claramente. |
+| `LATINO ~` | Heredado: otro episodio del mismo pack se comprobó con audio latino. |
 | `LATINO ?` | Puede ser latino, pero no está confirmado. |
 | `ESPAÑOL` | Hay audio en español, pero no se sabe si es latino o de España. |
 | `SIN LATINO` | No se encontró español en el audio. |
+| `IMAX` / `REMUX` | Versión IMAX / copia íntegra del disco. |
+| `+N` | Hay N copias idénticas de esta fuente en otros addons. |
+| `↻ MISMA FUENTE` | Es la misma release que viste en el episodio anterior. |
 
 Solo se tiene en cuenta el **audio**, nunca los subtítulos.
 
@@ -93,6 +113,9 @@ Descarga el APK desde [Releases](https://github.com/Ardila424/NuvioLatino/releas
 | Si no estás seguro | `app-full-universal-release.apk` |
 
 Instala el APK y agrega tus propias fuentes/addons. Nuvio Latino se instala **junto a** Nuvio TV.
+
+**Actualizaciones:** la app avisa sola cuando hay una versión nueva. El enlace directo a la última versión siempre es el mismo, útil para la app Downloader:
+`https://github.com/Ardila424/NuvioLatino/releases/latest/download/app-full-armeabi-v7a-release.apk`
 
 ---
 
@@ -127,7 +150,9 @@ Nuvio Latino no incluye addons. Estos son los que mejores resultados me han dado
 
 **Nuvio Latino** is an unofficial community fork of [Nuvio TV](https://github.com/NuvioMedia/NuvioTV) focused on Latin American Spanish audio.
 
-It shows which sources actually have Latino audio with a clear `LATINO ✓` badge, a `Solo Latino` filter, and `Mejor con Latino` sorting. Quality and audio badges such as `4K`, `DV`, `HDR10`, `ATMOS`, `DTS`, `5.1` and `REMUX` are included too.
+It shows which sources actually have Latino audio with a clear `LATINO ✓` badge, a `Solo Latino` filter, and `Mejor con Latino` sorting, and picks the Latino audio track on playback. Sources are sorted 4K first, then REMUX > IMAX > source > HDR > size. Quality and audio badges such as `4K`, `IMAX`, `DV`, `HDR10`, `ATMOS`, `DTS`, `5.1` and `REMUX` are included too.
+
+Watch Party supports voice messages: hold OK on the remote, speak, and your message shows up as an on-screen text bubble for everyone, without pausing the movie.
 
 Switch the app to **English** to hide the Latino-specific filters and badges and keep a normal Nuvio experience. No add-ons or content are bundled; bring your own sources.
 
