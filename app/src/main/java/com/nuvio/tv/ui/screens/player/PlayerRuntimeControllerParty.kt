@@ -69,6 +69,9 @@ internal fun PlayerRuntimeController.setPartyVoiceDucking(ducked: Boolean) {
                 val current = player.volume
                 preVoiceExoVolume = current
                 player.volume = (current * PARTY_VOICE_DUCK_FACTOR.toFloat()).coerceIn(0f, 1f)
+                // The recognizer takes audio focus; with automatic focus handling Exo would pause
+                // and the party would see a pause. Keep playing (ducked) while dictating.
+                runCatching { player.setAudioAttributes(player.audioAttributes, false) }
             }
         }
     } else {
@@ -77,7 +80,10 @@ internal fun PlayerRuntimeController.setPartyVoiceDucking(ducked: Boolean) {
             preVoiceMpvVolume = null
         }
         preVoiceExoVolume?.let { saved ->
-            _exoPlayer?.volume = saved.coerceIn(0f, 1f)
+            _exoPlayer?.let { player ->
+                player.volume = saved.coerceIn(0f, 1f)
+                runCatching { player.setAudioAttributes(player.audioAttributes, true) }
+            }
             preVoiceExoVolume = null
         }
     }

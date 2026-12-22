@@ -272,6 +272,9 @@ fun PlayerScreen(
     val partyVoiceAvailable = remember(context) { isVoiceInputAvailable(context) }
     // True once a held OK has started dictation, so its release does not also toggle play/pause.
     val partyOkHold = remember { mutableStateOf(false) }
+    // True while the voice dictation activity is in front, so its ON_PAUSE does not pause the
+    // movie (a pause would also be broadcast to the rest of the party).
+    val partyVoiceListening = remember { mutableStateOf(false) }
     val launchPartyVoice = rememberPartyVoiceLauncher(
         onResult = { spoken ->
             partyCoroutineScope.launch {
@@ -294,6 +297,7 @@ fun PlayerScreen(
             viewModel.showPartyMessage(context.getString(R.string.party_voice_unavailable))
         },
         onListeningChanged = { listening ->
+            partyVoiceListening.value = listening
             viewModel.setPartyVoiceDucking(listening)
         },
     )
@@ -551,7 +555,9 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    viewModel.pauseForLifecycle()
+                    if (!partyVoiceListening.value) {
+                        viewModel.pauseForLifecycle()
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     // This back stack entry also stops when the player is navigated away from or
