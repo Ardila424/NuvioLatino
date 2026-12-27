@@ -71,7 +71,9 @@ internal fun PlayerRuntimeController.applyMetaDetails(meta: Meta) {
     recomputeNextEpisode(resetVisibility = false)
     _uiState.update { state ->
         state.copy(
-            description = description ?: state.description,
+            // The addon meta and TMDB load in parallel, and the episodes panel reloads the meta
+            // later: keep TMDB's localized synopsis instead of going back to the addon's English.
+            description = if (hasLocalizedDescription) state.description else description ?: state.description,
             castMembers = if (meta.castMembers.isNotEmpty()) meta.castMembers else state.castMembers,
             isNextEpisodeMetadataResolved = true
         )
@@ -96,6 +98,7 @@ internal fun PlayerRuntimeController.updateEpisodeDescription() {
     }?.overview
 
     // Always update description when switching episodes - clear stale description
+    hasLocalizedDescription = false
     _uiState.update { it.copy(description = overview) }
 
     // Push episode metadata to the MediaSession so Google Home shows the new episode.
@@ -143,7 +146,10 @@ private suspend fun PlayerRuntimeController.enrichDescriptionFromTmdb(id: String
     } else null
 
     val tmdbDescription = episodeEnrichment?.overview ?: enrichment.description
+    // A slow request for the previous episode must not overwrite the current one.
+    if (season != currentSeason || episode != currentEpisode) return
     if (settings.useBasicInfo && !tmdbDescription.isNullOrBlank()) {
+        hasLocalizedDescription = true
         _uiState.update { it.copy(description = tmdbDescription) }
     }
 

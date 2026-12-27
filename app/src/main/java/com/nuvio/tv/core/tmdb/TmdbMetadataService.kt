@@ -223,7 +223,11 @@ class TmdbMetadataService(
                 val genres = details?.genres?.mapNotNull { genre ->
                     genre.name.trim().takeIf { name -> name.isNotBlank() }
                 } ?: emptyList()
+                // TMDB does not fall back between regional variants: about 1 in 10 popular titles
+                // has no es-MX synopsis, and some of those have an es-ES one. Try the base language
+                // before the caller falls back to the addon's (usually English) description.
                 val description = details?.overview?.takeIf { it.isNotBlank() }
+                    ?: fetchBaseLanguageOverview(numericId, tmdbType, normalizedLanguage)
                 val status = details?.status?.trim()?.takeIf { it.isNotBlank() }
                 val releaseInfo = if (tmdbType == "tv") {
                     details?.firstAirDate.yearPart()?.let { startYear ->
@@ -1207,6 +1211,27 @@ class TmdbMetadataService(
     private fun buildImageUrl(path: String?, size: String): String? {
         val clean = path?.trim()?.takeIf { it.isNotBlank() } ?: return null
         return "https://image.tmdb.org/t/p/$size$clean"
+    }
+
+    /** Synopsis in the base language ("es" for "es-MX"), or null when there is none or no region. */
+    private suspend fun fetchBaseLanguageOverview(
+        numericId: Int,
+        tmdbType: String,
+        normalizedLanguage: String
+    ): String? {
+        if (!normalizedLanguage.contains('-') || normalizedLanguage.startsWith("en")) return null
+        val baseLanguage = normalizedLanguage.substringBefore('-')
+        return try {
+            when (tmdbType) {
+                "tv" -> tmdbApi.getTvDetails(numericId, TMDB_API_KEY, baseLanguage)
+                else -> tmdbApi.getMovieDetails(numericId, TMDB_API_KEY, baseLanguage)
+            }.body()?.overview?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch $baseLanguage overview for $numericId: ${e.message}")
+            null
+        }
     }
 
     private fun normalizeTmdbLanguage(language: String?): String {

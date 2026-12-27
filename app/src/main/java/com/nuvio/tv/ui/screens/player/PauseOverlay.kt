@@ -167,7 +167,9 @@ private fun PauseMetadataView(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Bottom
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        // weight(fill = false) bounds this column to the overlay so the synopsis below can take
+        // whatever height is left instead of being cut at a fixed line count.
+        Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
             Text(
                 text = stringResource(R.string.pause_you_are_watching),
                 style = MaterialTheme.typography.bodyLarge,
@@ -260,9 +262,14 @@ private fun PauseMetadataView(
                         textDirection = description.contentTextDirection()
                     ),
                     color = NuvioTheme.colors.TextSecondary,
-                    maxLines = 3,
+                    // Long synopses used to stop at 3 lines. The text now fills the space the
+                    // overlay has left (weight) and only ellipsizes if even that runs out.
+                    maxLines = 10,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = NuvioTheme.spacing.lg)
+                    modifier = Modifier
+                        .padding(top = NuvioTheme.spacing.lg)
+                        .fillMaxWidth(0.8f)
+                        .weight(1f, fill = false)
                 )
             }
 
