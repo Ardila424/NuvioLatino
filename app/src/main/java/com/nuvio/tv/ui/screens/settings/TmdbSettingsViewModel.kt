@@ -29,7 +29,7 @@ class TmdbSettingsViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            dataStore.settings.collectLatest { settings ->
+            dataStore.rawSettings.collectLatest { settings ->
                 _uiState.update { it.fromSettings(settings) }
             }
         }

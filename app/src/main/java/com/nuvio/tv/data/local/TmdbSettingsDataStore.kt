@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.TmdbSettings
+import com.nuvio.tv.domain.model.withLocalizedText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,7 +68,8 @@ class TmdbSettingsDataStore @Inject constructor(
     // stored preference ("auto") did not change and DataStore would not emit again.
     private val appLanguageRevision = MutableStateFlow(0)
 
-    val settings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
+    /** The values stored for the active profile, as the TMDB settings screen shows and edits them. */
+    val rawSettings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         combine(factory.get(pid, FEATURE).data, appLanguageRevision) { prefs, _ -> prefs }.map { prefs ->
             val storedLang = prefs[languageKey]
             val effectiveLang = resolveEffectiveLanguage(storedLang)
@@ -91,6 +93,14 @@ class TmdbSettingsDataStore @Inject constructor(
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, TmdbSettings())
+
+    /**
+     * The settings the app runs with: [rawSettings] plus TMDB text in the app language, so titles
+     * and synopses follow the app language even on profiles that never enabled TMDB.
+     */
+    val settings: StateFlow<TmdbSettings> = rawSettings
+        .map { it.withLocalizedText() }
+        .stateIn(scope, SharingStarted.Eagerly, TmdbSettings().withLocalizedText())
 
     suspend fun setEnabled(enabled: Boolean) {
         store().edit { it[enabledKey] = enabled }

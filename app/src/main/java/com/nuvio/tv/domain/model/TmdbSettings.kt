@@ -30,3 +30,34 @@ data class TmdbSettings(
     // Group: Collections
     val useCollections: Boolean = true
 )
+
+/**
+ * Settings the app actually runs with. When the TMDB language is not English, titles, synopses and
+ * episode text always come from TMDB in that language, whatever the per-profile TMDB switches say:
+ * otherwise a profile that never enabled TMDB (or not for the Modern home) shows the addon's text,
+ * which is usually English, in a Spanish app.
+ *
+ * Only the text groups are forced. When TMDB was off, artwork, credits, trailers and the rest stay
+ * off, so the profile looks as before except for the language. The TMDB settings screen keeps
+ * showing the stored values ([TmdbSettingsDataStore.rawSettings]).
+ */
+fun TmdbSettings.withLocalizedText(): TmdbSettings {
+    if (language.isBlank() || language.startsWith("en", ignoreCase = true)) return this
+    val textOnly = !enabled
+    return copy(
+        enabled = true,
+        modernHomeEnabled = true,
+        enrichContinueWatching = if (textOnly) true else enrichContinueWatching,
+        useBasicInfo = true,
+        useEpisodes = true,
+        useArtwork = if (textOnly) false else useArtwork,
+        useDetails = if (textOnly) false else useDetails,
+        useCredits = if (textOnly) false else useCredits,
+        useProductions = if (textOnly) false else useProductions,
+        useNetworks = if (textOnly) false else useNetworks,
+        useSeasonPosters = if (textOnly) false else useSeasonPosters,
+        useTrailers = if (textOnly) false else useTrailers,
+        useMoreLikeThis = if (textOnly) false else useMoreLikeThis,
+        useCollections = if (textOnly) false else useCollections
+    )
+}
